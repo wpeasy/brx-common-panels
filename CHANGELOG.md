@@ -8,6 +8,121 @@ This package lives in-tree at `packages/brx-common-panels/` inside the `ab-brick
 
 ---
 
+## [0.32.0] - 2026-09-01
+
+### Changed
+- **Accordion mode is now an invariant, not just a click handler.** It previously enforced "one open panel per dock" only when a panel was EXPANDED — which covers the gesture that motivated the mode and nothing else. Every other way a dock's membership changes could leave two panels open in one dock, so the setting appeared to lapse exactly when the layout changed under it. It is now re-applied on a DnD move (both the source and target dock), on a panel being shown or hidden, on a panel registering, and on one being unregistered.
+- **A dock holding any visible panel now shows exactly one expanded panel, not merely at most one.** A dock left with everything collapsed gets its first panel opened, so it is never a row of closed strips with nothing to read. The threshold is one panel rather than two on purpose: closing the open panel of a two-panel dock — which the ✕ does, since it hides by default — leaves a single closed strip, and that is the most ordinary sequence there is. This does not stop a lone panel being collapsed deliberately, because collapsing is not a membership change and never triggers the invariant.
+- **Switching accordion mode ON now applies the layout immediately.** This reverses the original behaviour, which deliberately left existing panels alone on the reasoning that collapsing panels a user had deliberately open, as a side effect of ticking a settings box, would be a surprise. In practice the opposite surprised people more: the box was ticked, two panels stayed open, and the setting looked broken. Ticking it is a request for the layout it describes.
+
+Which panel stays open: the first one already expanded, falling back to the first panel in the dock. Preferring an already-open panel means an arriving panel does not steal focus from whatever you were reading, and the choice survives a reload, since the persisted expanded panel is the one kept.
+
+**Interaction worth knowing:** with `setDockAutoCollapse` also on, a dock holding more than one panel can no longer auto-collapse, because accordion keeps one panel open and auto-collapse only fires when every panel is closed. Single-panel docks are unaffected, and the dock bar still collapses a multi-panel dock directly.
+
+---
+
+## [0.31.0] - 2026-08-24
+
+### Fixed
+- **The layout key is now site-scoped**, so two WordPress installs sharing one browser origin (a subdirectory Multisite, or anything else proxied under one domain) no longer overwrite each other's dock layout — whichever install last resized or collapsed a panel used to silently win for both. This package has no WordPress-side dependencies, so the key is derived purely from `window.location` (the origin plus whatever precedes `/wp-admin` in the path), rather than a server-computed value the way a consumer plugin's own settings are scoped.
+- A one-time adoption of the pre-scoping key means an existing install's dock layout carries over rather than resetting to defaults on upgrade.
+
+---
+
+## [0.30.0] - 2026-08-23
+
+### Changed
+- **A top/bottom dock now fits five panels per row, up from three.** The low cap dated from before panels could collapse individually: with four open panels every one of them was too narrow to use, so wrapping to a second row was the lesser evil. Per-panel collapse (0.21.0) answers that differently — a panel you are not using costs a 30px strip rather than its full share — so the row can hold more and you shrink what you are not reading.
+- This is still a **count**, not a width. Wrapping by available space is the better model, but it is not a constant change: divider-resize and cross-dock drag are both built around fixed rows, and a divider landing on a wrap boundary has nothing to redistribute.
+
+---
+
+## [0.29.0] - 2026-08-22
+
+### Changed
+- **A collapsed strip now carries a border and a 1px margin**, replacing the divider that used to separate it. With dividers hidden beside collapsed panels in 0.28.0 the strips met flush and read as one block, so a neighbour was only findable by its label.
+  - The margin is axis-agnostic on purpose: 1px on every side gives 2px between two adjacent strips whichever way the dock lays them out, so it needs no top/bottom-vs-side branch.
+  - The border is absorbed by the fixed strip extent rather than widening it, since panels are already `box-sizing: border-box`.
+  - It picks up the accent on hover along with the fill, so the whole strip reads as one target.
+
+---
+
+## [0.28.0] - 2026-08-22
+
+### Changed
+- **Collapse and expand are now INSTANT — the flex-basis transition is gone.** It read as clunky rather than smooth: a dock reflows its whole row around the animating panel, so the movement was never just the one element.
+  - This deletes machinery rather than adding any. The animation needed to measure the current extent, apply the destination to measure the target, snap back, force a reflow, transition between the two numbers, then hand the panel back to the flex algorithm on `transitionend` with a timeout fallback for when the transition never starts. All of it existed to work around `flex-grow` being un-animatable when the item is the only one growing.
+  - `animatePanelExtent()` becomes `applyPanelExtent()`: collapsed gets the fixed strip basis, expanded goes straight back to `panelFlex()` so it resumes its weighted share and keeps responding to dock resizes.
+  - The colour tint on a collapsed strip keeps its own short transition — that is a hover affordance, not a layout change.
+
+### Fixed
+- **Dividers beside a collapsed panel are hidden.** A divider drags the PAIR either side of it; a collapsed panel is pinned to a fixed basis, so if either neighbour is collapsed there is nothing to redistribute. The handle was inert and advertised a resize with an `ew-resize` cursor anyway. Complements 0.26.0, which covered the dock's own bar but not the dividers between panels.
+  - Resolved from the DOM, not the registry: dividers are POSITIONAL, so what matters is which panels currently sit either side — something `repackRows()` can change without any panel's own state changing.
+
+---
+
+## [0.27.0] - 2026-08-22
+
+### Changed
+- **A collapsed panel now looks clickable.** Since 0.25.0 the whole strip expands on click, but it was styled exactly like an inert edge — a muted wash of Bricks' accent at rest, the full accent on hover, now says so.
+  - **Mixed against the panel background, not `transparent`.** Mixing to transparent leaves the strip translucent, so whatever sits behind the dock bleeds through and the tint shifts with it.
+  - **Hover text is `--builder-color-accent-inverse`, never a hardcoded dark.** Bricks' accent is yellow, where the usual light-on-accent answer is unreadable; Bricks already solved that pairing, so reusing its token keeps a re-themed builder legible. The rotated name tag inherits, so it flips with the strip.
+
+---
+
+## [0.26.0] - 2026-08-22
+
+### Changed
+- **A dock whose only visible panel is collapsed no longer offers a resize handle.** Its extent is pinned to the 30px collapsed strip, so dragging the bar moved nothing — the handle advertised a resize that could not happen, complete with an `ns-resize` / `ew-resize` cursor.
+  - The bar stays and keeps its click, which still collapses/expands the dock. Only the DRAG is locked, and the cursor drops to `pointer` so it stops promising otherwise. The `aria-label` loses its "(drag to resize)" half to match.
+  - **Only when exactly ONE panel is visible.** With two or more, at least one can be expanded, so the dock still has a real extent to drag even while this particular panel is collapsed.
+  - A drag attempt degrades to a click rather than dying: the press still registers, so releasing toggles the dock.
+  - Re-evaluated from `emitChange()`, which already runs on register / unregister / collapse / move / hide — exactly the set that can change the answer. No new observer.
+
+---
+
+## [0.25.0] - 2026-08-21
+
+### Changed
+- **A collapsed panel expands when you click anywhere on its strip**, not only on the small toggle arrow. Collapsed, a panel is a 30px sliver, and the arrow was a tiny target beside a large, obviously-panel-shaped area that did nothing.
+  - **The rotated name tag was the worst of it** — it reads as the label of something clickable. It already carried `pointer-events:none`, so presses on it fall through to the panel element. That is why the listener is on the PANEL rather than the header: the tag is a SIBLING of the header, so header-bound handlers never saw those clicks at all.
+  - **Expand only.** Making the whole header a toggle while EXPANDED would fight the drag-to-move gesture that already owns it, and would collapse a panel whenever someone clicked its chrome to bring it forward.
+  - **Click and drag stay distinct** via the same 3px slop the dock bar uses, so dragging a collapsed panel to another dock still works — the press that begins a drag must not also expand it on release. The release re-checks the panel is still collapsed, since a drag may have re-docked it in the meantime.
+  - Controls inside the strip keep their own clicks (`isInteractiveTarget`), so the toggle arrow behaves exactly as before.
+
+---
+
+## [0.24.0] - 2026-08-21
+
+### Added
+- **Dock auto-collapse — a dock collapses once every panel in it is collapsed, and re-opens as soon as one does.** `panels.setDockAutoCollapse(enabled)` / `panels.isDockAutoCollapse()`. Off by default.
+  - Routes through the SAME `setDockCollapsed` the dock bar's click-to-collapse uses, so an automatic collapse is indistinguishable from a manual one — same DOM, same persistence, same `onCollapseChange` notification to every panel in the dock.
+  - **One idempotent call covers both directions.** `setDockCollapsed` no-ops when the state already matches, so passing "are they all collapsed?" straight through collapses on the last panel closing and expands on the first re-opening, with no separate branch for each.
+  - **Evaluated only on the outermost collapse call**, so with accordion mode also on it sees the settled result rather than the moment mid-cascade where every sibling is collapsed and the expanding panel has not been applied yet — which would collapse the dock and immediately reopen it.
+  - **A dock with no visible panels is left alone.** It is already `display:none`, and "all zero panels are collapsed" is vacuously true, which would otherwise persist a collapsed state for an empty dock.
+
+### Notes
+- Host-owned and not persisted by the registry, the same arrangement as `setAccordionMode` and `setEnabledPositions`.
+- Switching it on collapses nothing immediately; it takes effect on the next panel collapse.
+
+---
+
+## [0.23.0] - 2026-08-21
+
+### Added
+- **Accordion mode — expanding a panel collapses the others in the same dock.** `panels.setAccordionMode(enabled)` / `panels.isAccordionMode()`. Off by default, so nothing changes for an existing consumer that never calls it.
+  - **Scoped to the dock**, not the whole registry: a panel expanding in the bottom dock leaves a side dock's panels alone. Docks are independent surfaces, and collapsing across them would make the mode unusable for anyone who docks on two edges.
+  - **Only EXPANSION triggers it.** That is what makes the recursion safe rather than merely guarded — every cascaded call collapses, and a collapse never re-enters the branch.
+  - **Siblings collapse BEFORE the panel expands**, so a dock never momentarily holds two expanded panels. On a top/bottom dock the panels share a width budget, so doing it the other way reflows the row twice and reads as a jump.
+  - **One `change` event per gesture**, not one per panel touched: the cascaded calls suppress their own emit and the expanding panel emits once at the end, covering the group.
+  - **Hidden panels are skipped** — a hidden panel has no visible extent to reclaim, and collapsing it would persist a state change the user never saw.
+
+### Notes
+- **Host-owned and deliberately NOT persisted here**, the same arrangement as `setEnabledPositions`: it mirrors a setting the host already stores with its own preferences, and persisting it in the registry too would give one preference two homes that could disagree.
+- **Switching it on collapses nothing immediately.** It changes what the next expand does. Collapsing panels the user had deliberately open, as a side effect of ticking a settings box, would be a surprise rather than a feature.
+
+---
+
 ## [0.22.0] - 2026-08-19
 
 ### Changed

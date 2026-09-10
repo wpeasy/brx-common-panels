@@ -1,4 +1,4 @@
-/* brx-common-panels — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
+/* brx-common-panels v0.32.0 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
 "use strict";
 (() => {
   var __defProp = Object.defineProperty;
@@ -23,7 +23,7 @@
   (function bootstrap() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     if (window.BRX_Common && window.BRX_Common.panels) return;
-    const VERSION = "0.22.0";
+    const VERSION = true ? "0.32.0" : "0.0.0-dev";
     const PREVIEW_ID = "bricks-preview";
     const WRAPPER_ID = "bricks-builder-iframe-wrapper";
     const HOST_CLASS = "brx-common-host";
@@ -37,6 +37,7 @@
     const PANEL_HEADER_CLASS = "brx-common-panel__header";
     const PANEL_TITLE_CLASS = "brx-common-panel__title";
     const PANEL_TAG_CLASS = "brx-common-panel__tag";
+    const COLLAPSED_CLICK_SLOP = 3;
     const PANEL_TOGGLE_CLASS = "brx-common-panel__toggle";
     const PANEL_SELF_COLLAPSED_CLASS = "brx-common-panel--collapsed";
     const PANEL_CLOSE_CLASS = "brx-common-panel__close";
@@ -49,17 +50,33 @@
     const DRAG_ACTIVE_CLASS = "brx-common-drag-active";
     const RESIZE_ACTIVE_CLASS = "brx-common-resize-active";
     const STYLE_ID = "brx-common-panels-style";
-    const LS_KEY = "brx-common-panels";
+    function siteScopeSuffix() {
+      try {
+        const path = location.pathname;
+        const idx = path.indexOf("/wp-admin");
+        const base = location.origin + (idx >= 0 ? path.slice(0, idx) : path);
+        let hash = 0;
+        for (let i = 0; i < base.length; i++) {
+          hash = hash * 31 + base.charCodeAt(i) | 0;
+        }
+        return "_" + (hash >>> 0).toString(36);
+      } catch (e) {
+        return "";
+      }
+    }
+    const LS_KEY = "brx-common-panels" + siteScopeSuffix();
+    const LEGACY_LS_KEY = "brx-common-panels";
     const SCALED_ATTR = "data-brx-scaled";
     const DEFAULT_HEIGHT = 300;
     const DEFAULT_MIN = 80;
-    const MAX_PER_ROW = 3;
+    const MAX_PER_ROW = 5;
     const PANEL_MIN_WIDTH = 80;
     const PANEL_MIN_HEIGHT = 60;
     const PANEL_COLLAPSED_EXTENT = 30;
-    const PANEL_ANIM_MS = 180;
     const ALL_POSITIONS = ["top", "bottom", "left", "right"];
     const SIDE = (p) => p === "left" || p === "right";
+    let accordionMode = false;
+    let dockAutoCollapse = false;
     const registry = /* @__PURE__ */ new Map();
     const docks = /* @__PURE__ */ new Map();
     const listeners = /* @__PURE__ */ new Set();
@@ -237,10 +254,17 @@
         "." + DOCK_CLASS + '[data-position="left"].' + DOCK_DRAG_CLASS + ">." + ROWS_CLASS + ",." + DOCK_CLASS + '[data-position="right"].' + DOCK_DRAG_CLASS + ">." + ROWS_CLASS + "{min-width:46px;}",
         // Vertical divider between adjacent panels — drag to resize horizontally.
         "." + DIVIDER_CLASS + "{flex:0 0 4px;align-self:stretch;cursor:ew-resize;background:var(--builder-border,#3a3a3a);touch-action:none;}",
+        // A divider resizes the PAIR either side of it. If either is a
+        // collapsed strip -- a fixed basis -- there is nothing to drag, so
+        // the handle goes rather than sitting there inert. See
+        // syncDividerAffordance().
+        "." + DIVIDER_CLASS + '[data-brx-fixed="true"]{display:none;}',
         "." + DIVIDER_CLASS + ":hover{background:var(--builder-color-accent,#3b82f6);}",
         // Chrome bar on the iframe-facing edge: the WHOLE bar toggles collapse
         // (click) and resizes (drag); a centered light chevron indicates state.
         "." + BAR_CLASS + "{flex:0 0 auto;display:flex;align-items:center;justify-content:center;height:10px;background:#3b3b3b;cursor:ns-resize;touch-action:none;user-select:none;transition:background .1s ease;}",
+        // Locked: the bar still toggles the dock, but advertises no resize.
+        "." + BAR_CLASS + '[data-brx-fixed="true"]{cursor:pointer;}',
         "." + BAR_CLASS + ":hover{background:var(--builder-color-accent,#3b82f6);}",
         "." + DOCK_CLASS + '[data-collapsed="true"]>.' + BAR_CLASS + "{cursor:pointer;}",
         "." + CHEVRON_CLASS + "{pointer-events:none;color:#cfcfcf;font:600 8px/1 system-ui,sans-serif;opacity:.85;}",
@@ -311,14 +335,58 @@
         // there to stop a drag shrinking a panel into uselessness — a
         // deliberate collapse is not that.
         "." + PANEL_SELF_COLLAPSED_CLASS + "{min-width:0 !important;min-height:0 !important;}",
-        // Ease-out, per the collapse/expand animation. Suppressed while
-        // dragging or divider-resizing, where every frame sets flex directly
-        // and a transition would lag the pointer.
-        // flex-BASIS only: see animatePanelExtent() for why animating
-        // flex-grow silently produces an instant jump.
-        "[data-brx-panel]{transition:flex-basis " + PANEL_ANIM_MS + "ms ease-out;}",
-        "." + DRAG_ACTIVE_CLASS + " [data-brx-panel],." + RESIZE_ACTIVE_CLASS + " [data-brx-panel]{transition:none !important;}",
-        "@media (prefers-reduced-motion:reduce){[data-brx-panel]{transition:none;}}",
+        /*
+         * A collapsed panel is a clickable strip, so it is tinted to read as
+         * one -- a MUTED wash of Bricks' own accent at rest, the full accent
+         * on hover.
+         *
+         * color-mix against the panel background rather than `transparent`:
+         * mixing to transparent leaves the strip translucent, so whatever
+         * sits behind the dock bleeds through and the tint changes with it.
+         *
+         * The hover TEXT colour is --builder-color-accent-inverse, not a
+         * hardcoded dark. Bricks' accent is yellow, where the usual
+         * light-on-accent answer is unreadable; Bricks already solved that
+         * pairing and this reuses its answer, so a re-themed builder stays
+         * legible. The tag inherits, so the rotated name flips with it.
+         */
+        /*
+         * Border + margin replace the divider that used to separate these.
+         * With the dividers hidden beside a collapsed panel (0.28.0) the
+         * strips met flush and read as one block, so a neighbour was only
+         * findable by its label.
+         *
+         * margin is axis-agnostic on purpose -- 1px on every side gives 2px
+         * between two adjacent strips whichever way the dock lays them out,
+         * so it needs no top/bottom-vs-side branch. The border is absorbed
+         * by the fixed strip extent rather than widening it, because panels
+         * are already box-sizing:border-box.
+         */
+        "." + PANEL_SELF_COLLAPSED_CLASS + "{background:color-mix(in srgb,var(--builder-color-accent,#ffd64f) 12%,var(--builder-bg-2,#22262b)) !important;border:1px solid var(--builder-border,#3a3a3a);margin:1px;transition:background .12s ease,color .12s ease,border-color .12s ease;}",
+        "." + PANEL_SELF_COLLAPSED_CLASS + ":hover{border-color:var(--builder-color-accent,#ffd64f);}",
+        "." + PANEL_SELF_COLLAPSED_CLASS + ":hover{background:var(--builder-color-accent,#ffd64f) !important;color:var(--builder-color-accent-inverse,#1a1c20) !important;}",
+        "." + PANEL_SELF_COLLAPSED_CLASS + ":hover>." + PANEL_TAG_CLASS + "{color:inherit;opacity:1;}",
+        "." + PANEL_SELF_COLLAPSED_CLASS + ":hover ." + PANEL_HEADER_CLASS + "{background:transparent;color:inherit;}",
+        /*
+         * NO transition on the panel extent -- collapse and expand are
+         * INSTANT.
+         *
+         * There was a flex-basis ease-out here, and the machinery to make it
+         * run was substantial: measure the current extent, apply the
+         * destination to measure the target, snap back, force a reflow, then
+         * transition between the two numbers, then hand the panel back to the
+         * flex algorithm on transitionend with a timeout fallback for the
+         * case where the transition never starts. Every step of that existed
+         * to work around flex-grow being un-animatable when the item is the
+         * only one growing.
+         *
+         * It read as clunky rather than smooth -- a dock reflows its whole
+         * row around the animating panel, so the movement was never just the
+         * one element -- and none of the above is needed to arrive at the
+         * same final layout. The colour tint on the collapsed strip keeps its
+         * own short transition; that one is a hover affordance, not a layout
+         * change.
+         */
         // While dragging, the original panel is temporarily removed from flow
         // so BOTH docks reflow live (source redistributes/empties, target opens
         // a slot). A placeholder shows where it will land.
@@ -350,8 +418,9 @@
       correctBricksPreviewMeasurements();
     }
     function loadLayout() {
+      var _a;
       try {
-        const raw = localStorage.getItem(LS_KEY);
+        const raw = (_a = localStorage.getItem(LS_KEY)) != null ? _a : localStorage.getItem(LEGACY_LS_KEY);
         const parsed = raw ? JSON.parse(raw) : null;
         return {
           panels: (parsed == null ? void 0 : parsed.panels) && typeof parsed.panels === "object" ? parsed.panels : {},
@@ -689,6 +758,8 @@
         saveDockLayout(fromDock);
         if (fromPos) cleanupDock(fromPos);
       }
+      enforceAccordion(position);
+      if (fromPos && fromPos !== position) enforceAccordion(fromPos);
       emitChange();
     }
     function reflowDragPreview(placeholder, dragged, target) {
@@ -740,58 +811,91 @@
       entry.tagEl = tag;
       syncPanelToggle(entry);
     }
-    function animatePanelExtent(entry) {
+    function applyPanelExtent(entry) {
       const el = entry.el;
-      const collapsed = !!entry.selfCollapsed;
-      const target = panelFlex(el, false);
-      const axis = () => {
-        const r = el.getBoundingClientRect();
-        return SIDE(entry.position) ? r.height : r.width;
-      };
-      const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (reduced) {
-        el.style.flex = target;
-        return;
-      }
-      const from = axis();
-      el.style.transition = "none";
-      el.style.flex = target;
-      const to = collapsed ? PANEL_COLLAPSED_EXTENT : axis();
-      el.style.flex = "0 0 " + from + "px";
-      void el.offsetWidth;
-      el.style.transition = "";
-      el.style.flex = "0 0 " + to + "px";
-      if (collapsed) return;
-      let done = false;
-      const restore = () => {
-        var _a;
-        if (done) return;
-        done = true;
-        el.removeEventListener("transitionend", onEnd);
-        if (!((_a = registry.get(el.dataset.brxId || "")) == null ? void 0 : _a.selfCollapsed)) {
-          el.style.transition = "none";
-          el.style.flex = panelFlex(el, false);
-          void el.offsetWidth;
-          el.style.transition = "";
-        }
-      };
-      const onEnd = (e) => {
-        if (e.target === el && e.propertyName === "flex-basis") restore();
-      };
-      el.addEventListener("transitionend", onEnd);
-      window.setTimeout(restore, PANEL_ANIM_MS + 60);
+      el.style.flex = entry.selfCollapsed ? "0 0 " + PANEL_COLLAPSED_EXTENT + "px" : panelFlex(el, false);
     }
-    function setPanelCollapsed(idOrEl, collapsed) {
+    function setPanelCollapsed(idOrEl, collapsed, cascaded) {
       const id = typeof idOrEl === "string" ? idOrEl : idOrEl.dataset.brxId;
       const entry = id ? registry.get(id) : void 0;
       if (!entry || !id) return;
       if (!!entry.selfCollapsed === !!collapsed) return;
+      if (accordionMode && !collapsed && !cascaded) {
+        registry.forEach((other, otherId) => {
+          if (otherId === id) return;
+          if (other.position !== entry.position) return;
+          if (other.selfCollapsed) return;
+          if (other.el.style.display === "none") return;
+          setPanelCollapsed(otherId, true, true);
+        });
+      }
       entry.selfCollapsed = !!collapsed;
       entry.el.classList.toggle(PANEL_SELF_COLLAPSED_CLASS, !!collapsed);
       syncPanelToggle(entry);
       persistPanel(id, { selfCollapsed: !!collapsed });
-      animatePanelExtent(entry);
-      emitChange();
+      applyPanelExtent(entry);
+      if (!cascaded) {
+        syncDockAutoCollapse(entry);
+        emitChange();
+      }
+    }
+    function enforceAccordion(position) {
+      if (!accordionMode) return;
+      let changed = false;
+      (position ? [position] : ALL_POSITIONS).forEach((pos) => {
+        var _a;
+        const dock = docks.get(pos);
+        if (!dock) return;
+        const panels = orderedVisiblePanels(dock);
+        if (panels.length < 1) return;
+        const entryOf = (p) => {
+          const id = p.dataset.brxId;
+          return id ? registry.get(id) : void 0;
+        };
+        const keep = (_a = panels.find((p) => {
+          const e = entryOf(p);
+          return !!e && !e.selfCollapsed;
+        })) != null ? _a : panels[0];
+        panels.forEach((p) => {
+          const id = p.dataset.brxId;
+          const entry = id ? registry.get(id) : void 0;
+          if (!id || !entry) return;
+          const wantCollapsed = p !== keep;
+          if (!!entry.selfCollapsed === wantCollapsed) return;
+          setPanelCollapsed(id, wantCollapsed, true);
+          changed = true;
+        });
+        const keepEntry = entryOf(keep);
+        if (keepEntry) syncDockAutoCollapse(keepEntry);
+      });
+      if (changed) emitChange();
+    }
+    function setAccordionMode(enabled) {
+      const wasOff = !accordionMode;
+      accordionMode = !!enabled;
+      if (accordionMode && wasOff) enforceAccordion();
+    }
+    function isAccordionMode() {
+      return accordionMode;
+    }
+    function syncDockAutoCollapse(entry) {
+      if (!dockAutoCollapse) return;
+      const dock = docks.get(entry.position);
+      if (!dock) return;
+      const panels = visibleRowPanels(dock);
+      if (!panels.length) return;
+      const allCollapsed = panels.every((p) => {
+        var _a;
+        const pid = p.dataset.brxId;
+        return !!(pid && ((_a = registry.get(pid)) == null ? void 0 : _a.selfCollapsed));
+      });
+      setDockCollapsed(dock, allCollapsed);
+    }
+    function setDockAutoCollapse(enabled) {
+      dockAutoCollapse = !!enabled;
+    }
+    function isDockAutoCollapse() {
+      return dockAutoCollapse;
     }
     function isPanelCollapsed(idOrEl) {
       var _a;
@@ -802,6 +906,26 @@
       var _a;
       const el = t;
       return !!((_a = el == null ? void 0 : el.closest) == null ? void 0 : _a.call(el, "button, a, input, select, textarea, label, [contenteditable], [data-brx-no-drag]"));
+    }
+    function wireCollapsedClickToExpand(panel) {
+      panel.addEventListener("pointerdown", (e) => {
+        var _a;
+        if (e.button !== 0) return;
+        const id = panel.dataset.brxId;
+        if (!id || !((_a = registry.get(id)) == null ? void 0 : _a.selfCollapsed)) return;
+        if (isInteractiveTarget(e.target)) return;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const onUp = (ev) => {
+          var _a2;
+          window.removeEventListener("pointerup", onUp);
+          if (Math.abs(ev.clientX - startX) >= COLLAPSED_CLICK_SLOP) return;
+          if (Math.abs(ev.clientY - startY) >= COLLAPSED_CLICK_SLOP) return;
+          if (!((_a2 = registry.get(id)) == null ? void 0 : _a2.selfCollapsed)) return;
+          setPanelCollapsed(id, false);
+        };
+        window.addEventListener("pointerup", onUp);
+      });
     }
     function wireHeaderDrag(header, panel) {
       header.addEventListener("pointerdown", (e) => {
@@ -917,6 +1041,10 @@
         active = true;
         moved = false;
         startCoord = coordOf(e);
+        if (state.resizeLocked) {
+          window.addEventListener("pointerup", onUp);
+          return;
+        }
         startH = state.height;
         (_a = bar.setPointerCapture) == null ? void 0 : _a.call(bar, e.pointerId);
         window.addEventListener("pointermove", onMove);
@@ -980,6 +1108,7 @@
       const anyVisible = visibleRowPanels(dock).length > 0;
       dock.el.style.display = anyVisible ? "" : "none";
       if (panel.dataset.brxId) persistPanel(panel.dataset.brxId, { hidden });
+      enforceAccordion(dock.position);
       emitChange();
     }
     function ensureDock(position, opts) {
@@ -1030,7 +1159,43 @@
       docks.forEach((d) => d.el.remove());
       docks.clear();
     }
+    function syncBarResizeAffordance() {
+      docks.forEach((dock) => {
+        var _a;
+        if (!dock.bar) return;
+        const panels = visibleRowPanels(dock);
+        const lone = panels.length === 1 ? panels[0] : null;
+        const loneId = lone == null ? void 0 : lone.dataset.brxId;
+        const locked = !!(loneId && ((_a = registry.get(loneId)) == null ? void 0 : _a.selfCollapsed));
+        if (!!dock.resizeLocked === locked) return;
+        dock.resizeLocked = locked;
+        if (locked) dock.bar.setAttribute("data-brx-fixed", "true");
+        else dock.bar.removeAttribute("data-brx-fixed");
+        dock.bar.setAttribute(
+          "aria-label",
+          locked ? "Collapse / expand panel" : "Collapse / expand panel (drag to resize)"
+        );
+      });
+    }
+    function syncDividerAffordance() {
+      docks.forEach((dock) => {
+        const dividers = dock.rowsEl.querySelectorAll("." + DIVIDER_CLASS);
+        for (let i = 0; i < dividers.length; i++) {
+          const d = dividers[i];
+          const sides = [d.previousElementSibling, d.nextElementSibling];
+          const dead = sides.some((el) => {
+            var _a, _b;
+            const id = (_a = el == null ? void 0 : el.dataset) == null ? void 0 : _a.brxId;
+            return !!(id && ((_b = registry.get(id)) == null ? void 0 : _b.selfCollapsed));
+          });
+          if (dead) d.setAttribute("data-brx-fixed", "true");
+          else d.removeAttribute("data-brx-fixed");
+        }
+      });
+    }
     function emitChange() {
+      syncDividerAffordance();
+      syncBarResizeAffordance();
       scheduleBricksPreviewCorrection();
       if (!listeners.size) return;
       const snapshot = list();
@@ -1120,6 +1285,7 @@
         setPanelHidden(dock, el, true);
       }
       (_c = o.onCollapseChange) == null ? void 0 : _c.call(o, dock.collapsed);
+      enforceAccordion(dock.position);
       emitAdd(id);
       emitChange();
       const curDock = () => docks.get(el.getAttribute("data-brx-panel")) || dock;
@@ -1168,6 +1334,7 @@
         saveDockLayout(dock);
       }
       cleanupDock(entry.position);
+      enforceAccordion(entry.position);
       emitRemove(id);
       emitChange();
     }
@@ -1280,6 +1447,7 @@
       if (footer) el.appendChild(footer);
       const handle = register(el, o);
       wireHeaderDrag(header, el);
+      wireCollapsedClickToExpand(el);
       if (closeBtn) {
         const closeMode = o.closeMode === "destroy" ? "destroy" : "hide";
         closeBtn.addEventListener("click", () => {
@@ -1318,7 +1486,7 @@
       });
       emitChange();
     }
-    const api = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setEnabledPositions, recalc, list, on, version: VERSION };
+    const api = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setAccordionMode, isAccordionMode, setDockAutoCollapse, isDockAutoCollapse, setEnabledPositions, recalc, list, on, version: VERSION };
     window.BRX_Common = window.BRX_Common || {};
     window.BRX_Common.panels = api;
     const runReady = (cb) => {

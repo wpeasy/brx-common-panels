@@ -217,6 +217,16 @@ export interface BrxCommonPanels {
     setPanelCollapsed(idOrEl: string | HTMLElement, collapsed: boolean): void;
     /** Whether one panel is collapsed to its header. */
     isPanelCollapsed(idOrEl: string | HTMLElement): boolean;
+    /** Expanding a panel collapses the others in the same dock. Host-owned,
+     *  not persisted here. Off by default. */
+    setAccordionMode(enabled: boolean): void;
+    /** Whether accordion mode is on. */
+    isAccordionMode(): boolean;
+    /** Collapse a dock once every panel in it is collapsed. Host-owned,
+     *  not persisted here. Off by default. */
+    setDockAutoCollapse(enabled: boolean): void;
+    /** Whether dock auto-collapse is on. */
+    isDockAutoCollapse(): boolean;
     /** Whether a registered panel is currently hidden (false for an unknown panel). */
     isHidden(idOrEl: string | HTMLElement): boolean;
     /**
@@ -257,7 +267,14 @@ declare global {
     // if present. Plugins bundling this copy cooperate until Bricks ships it.
     if (window.BRX_Common && window.BRX_Common.panels) return;
 
-    const VERSION = '0.22.0';
+    /*
+     * Injected at build time from package.json by scripts/build-brx-common.mjs.
+     * The fallback is only for a consumer building this source directly without
+     * that define; it is deliberately not a real version number, so a stale
+     * value can never masquerade as one.
+     */
+    declare const __BRX_COMMON_VERSION__: string;
+    const VERSION = typeof __BRX_COMMON_VERSION__ === 'string' ? __BRX_COMMON_VERSION__ : '0.0.0-dev';
     const PREVIEW_ID = 'bricks-preview';
     const WRAPPER_ID = 'bricks-builder-iframe-wrapper';
     const HOST_CLASS = 'brx-common-host';
@@ -271,6 +288,8 @@ declare global {
     const PANEL_HEADER_CLASS = 'brx-common-panel__header';
     const PANEL_TITLE_CLASS = 'brx-common-panel__title';
     const PANEL_TAG_CLASS = 'brx-common-panel__tag';
+    /** Movement (px) above which a press on a collapsed panel is a drag, not a click. */
+    const COLLAPSED_CLICK_SLOP = 3;
     const PANEL_TOGGLE_CLASS = 'brx-common-panel__toggle';
     const PANEL_SELF_COLLAPSED_CLASS = 'brx-common-panel--collapsed';
     const PANEL_CLOSE_CLASS = 'brx-common-panel__close';
@@ -285,13 +304,62 @@ declare global {
      *  panel edge tracks the pointer instead of easing behind it. */
     const RESIZE_ACTIVE_CLASS = 'brx-common-resize-active';
     const STYLE_ID = 'brx-common-panels-style';
-    const LS_KEY = 'brx-common-panels';
+    /**
+     * Site-scoped layout key.
+     *
+     * Two WordPress installs can share one browser localStorage: a subdirectory
+     * Multisite (`example.com/site-a`, `example.com/site-b`) or anything else
+     * proxied under one origin. Without scoping, whichever install's dock was
+     * last resized/collapsed silently overwrote the other's saved layout.
+     *
+     * This package has zero WordPress-side dependencies (see the file banner),
+     * so unlike its consumers there is no server-computed site key available —
+     * it derives one purely from `window.location`: the origin plus whatever
+     * precedes `/wp-admin` in the path. That prefix is the one thing that
+     * reliably differs between two installs sharing an origin (each lives at
+     * its own subdirectory) while staying IDENTICAL for the SAME install
+     * across every page it's opened on — post id, builder query args, and
+     * everything else Bricks varies all live AFTER `/wp-admin`, never before
+     * it. Not cryptographic: a hash collision here means two installs briefly
+     * share a dock layout, not a security issue — this key holds UI state.
+     */
+    function siteScopeSuffix(): string {
+        try {
+            const path = location.pathname;
+            const idx = path.indexOf('/wp-admin');
+            const base = location.origin + (idx >= 0 ? path.slice(0, idx) : path);
+            let hash = 0;
+            for (let i = 0; i < base.length; i++) {
+                hash = (hash * 31 + base.charCodeAt(i)) | 0;
+            }
+            return '_' + (hash >>> 0).toString(36);
+        } catch {
+            return '';
+        }
+    }
+    const LS_KEY = 'brx-common-panels' + siteScopeSuffix();
+    /** Pre-scoping key name, for one-time adoption in loadLayout() below. */
+    const LEGACY_LS_KEY = 'brx-common-panels';
     /** Set on the wrapper while Bricks is actively scale-to-fitting the canvas
      *  (transform:scale(h), h!==1) — see correctBricksPreviewMeasurements(). */
     const SCALED_ATTR = 'data-brx-scaled';
     const DEFAULT_HEIGHT = 300;
     const DEFAULT_MIN = 80;
-    const MAX_PER_ROW = 3;      // panels per row before wrapping to a new row (top/bottom only)
+    /**
+     * Panels per row before wrapping to a new one (top/bottom docks only).
+     *
+     * Raised from 3 once panels gained their own collapse: a row of five is
+     * only cramped while all five are open, and a collapsed panel now costs a
+     * 30px strip rather than its full share — so the reason the cap was low
+     * (four panels made every one of them too narrow to use) is answered by
+     * collapsing the ones you are not using instead of by a new row.
+     *
+     * Still a COUNT and not a width. Wrapping by available width is the better
+     * model and is not a constant change: divider-resize and cross-dock drag
+     * are both built around fixed rows, and a divider landing on a wrap
+     * boundary has nothing to redistribute.
+     */
+    const MAX_PER_ROW = 5;
     const PANEL_MIN_WIDTH = 80; // px — horizontal-resize clamp
     const PANEL_MIN_HEIGHT = 60; // px — vertical-resize clamp (side docks)
     /** Extent a self-collapsed panel keeps: just the header strip, so its
@@ -299,7 +367,6 @@ declare global {
      *  (24px) plus its 3px padding either side. */
     const PANEL_COLLAPSED_EXTENT = 30;
     /** Collapse/expand duration, shared by the CSS rule and the restore timeout. */
-    const PANEL_ANIM_MS = 180;
     const ALL_POSITIONS: DockPosition[] = ['top', 'bottom', 'left', 'right'];
 
     /** Side docks (left/right) are vertical strips: a single column of panels that
@@ -314,6 +381,8 @@ declare global {
         position: DockPosition;
         height: number;         // resizable extent: HEIGHT for top/bottom, WIDTH for left/right
         collapsed: boolean;
+        /** Resize is pointless right now -- see syncBarResizeAffordance(). */
+        resizeLocked?: boolean;
         min: number;
         max: number;
         resizable: boolean;
@@ -340,6 +409,11 @@ declare global {
         // The rotated name shown only while collapsed — see attachPanelToggle.
         tagEl?: HTMLElement;
     }
+
+    /** Host-owned: expanding a panel collapses the others in its dock. */
+    let accordionMode = false;
+    /** Host-owned: collapse the dock once every panel in it is collapsed. */
+    let dockAutoCollapse = false;
 
     const registry = new Map<string, PanelEntry>();
     const docks = new Map<DockPosition, DockState>();
@@ -567,10 +641,17 @@ declare global {
             '.' + DOCK_CLASS + '[data-position="left"].' + DOCK_DRAG_CLASS + '>.' + ROWS_CLASS + ',.' + DOCK_CLASS + '[data-position="right"].' + DOCK_DRAG_CLASS + '>.' + ROWS_CLASS + '{min-width:46px;}',
             // Vertical divider between adjacent panels — drag to resize horizontally.
             '.' + DIVIDER_CLASS + '{flex:0 0 4px;align-self:stretch;cursor:ew-resize;background:var(--builder-border,#3a3a3a);touch-action:none;}',
+            // A divider resizes the PAIR either side of it. If either is a
+            // collapsed strip -- a fixed basis -- there is nothing to drag, so
+            // the handle goes rather than sitting there inert. See
+            // syncDividerAffordance().
+            '.' + DIVIDER_CLASS + '[data-brx-fixed="true"]{display:none;}',
             '.' + DIVIDER_CLASS + ':hover{background:var(--builder-color-accent,#3b82f6);}',
             // Chrome bar on the iframe-facing edge: the WHOLE bar toggles collapse
             // (click) and resizes (drag); a centered light chevron indicates state.
             '.' + BAR_CLASS + '{flex:0 0 auto;display:flex;align-items:center;justify-content:center;height:10px;background:#3b3b3b;cursor:ns-resize;touch-action:none;user-select:none;transition:background .1s ease;}',
+            // Locked: the bar still toggles the dock, but advertises no resize.
+            '.' + BAR_CLASS + '[data-brx-fixed="true"]{cursor:pointer;}',
             '.' + BAR_CLASS + ':hover{background:var(--builder-color-accent,#3b82f6);}',
             '.' + DOCK_CLASS + '[data-collapsed="true"]>.' + BAR_CLASS + '{cursor:pointer;}',
             '.' + CHEVRON_CLASS + '{pointer-events:none;color:#cfcfcf;font:600 8px/1 system-ui,sans-serif;opacity:.85;}',
@@ -641,14 +722,58 @@ declare global {
             // there to stop a drag shrinking a panel into uselessness — a
             // deliberate collapse is not that.
             '.' + PANEL_SELF_COLLAPSED_CLASS + '{min-width:0 !important;min-height:0 !important;}',
-            // Ease-out, per the collapse/expand animation. Suppressed while
-            // dragging or divider-resizing, where every frame sets flex directly
-            // and a transition would lag the pointer.
-            // flex-BASIS only: see animatePanelExtent() for why animating
-            // flex-grow silently produces an instant jump.
-            '[data-brx-panel]{transition:flex-basis ' + PANEL_ANIM_MS + 'ms ease-out;}',
-            '.' + DRAG_ACTIVE_CLASS + ' [data-brx-panel],.' + RESIZE_ACTIVE_CLASS + ' [data-brx-panel]{transition:none !important;}',
-            '@media (prefers-reduced-motion:reduce){[data-brx-panel]{transition:none;}}',
+            /*
+             * A collapsed panel is a clickable strip, so it is tinted to read as
+             * one -- a MUTED wash of Bricks' own accent at rest, the full accent
+             * on hover.
+             *
+             * color-mix against the panel background rather than `transparent`:
+             * mixing to transparent leaves the strip translucent, so whatever
+             * sits behind the dock bleeds through and the tint changes with it.
+             *
+             * The hover TEXT colour is --builder-color-accent-inverse, not a
+             * hardcoded dark. Bricks' accent is yellow, where the usual
+             * light-on-accent answer is unreadable; Bricks already solved that
+             * pairing and this reuses its answer, so a re-themed builder stays
+             * legible. The tag inherits, so the rotated name flips with it.
+             */
+            /*
+             * Border + margin replace the divider that used to separate these.
+             * With the dividers hidden beside a collapsed panel (0.28.0) the
+             * strips met flush and read as one block, so a neighbour was only
+             * findable by its label.
+             *
+             * margin is axis-agnostic on purpose -- 1px on every side gives 2px
+             * between two adjacent strips whichever way the dock lays them out,
+             * so it needs no top/bottom-vs-side branch. The border is absorbed
+             * by the fixed strip extent rather than widening it, because panels
+             * are already box-sizing:border-box.
+             */
+            '.' + PANEL_SELF_COLLAPSED_CLASS + '{background:color-mix(in srgb,var(--builder-color-accent,#ffd64f) 12%,var(--builder-bg-2,#22262b)) !important;border:1px solid var(--builder-border,#3a3a3a);margin:1px;transition:background .12s ease,color .12s ease,border-color .12s ease;}',
+            '.' + PANEL_SELF_COLLAPSED_CLASS + ':hover{border-color:var(--builder-color-accent,#ffd64f);}',
+            '.' + PANEL_SELF_COLLAPSED_CLASS + ':hover{background:var(--builder-color-accent,#ffd64f) !important;color:var(--builder-color-accent-inverse,#1a1c20) !important;}',
+            '.' + PANEL_SELF_COLLAPSED_CLASS + ':hover>.' + PANEL_TAG_CLASS + '{color:inherit;opacity:1;}',
+            '.' + PANEL_SELF_COLLAPSED_CLASS + ':hover .' + PANEL_HEADER_CLASS + '{background:transparent;color:inherit;}',
+            /*
+             * NO transition on the panel extent -- collapse and expand are
+             * INSTANT.
+             *
+             * There was a flex-basis ease-out here, and the machinery to make it
+             * run was substantial: measure the current extent, apply the
+             * destination to measure the target, snap back, force a reflow, then
+             * transition between the two numbers, then hand the panel back to the
+             * flex algorithm on transitionend with a timeout fallback for the
+             * case where the transition never starts. Every step of that existed
+             * to work around flex-grow being un-animatable when the item is the
+             * only one growing.
+             *
+             * It read as clunky rather than smooth -- a dock reflows its whole
+             * row around the animating panel, so the movement was never just the
+             * one element -- and none of the above is needed to arrive at the
+             * same final layout. The colour tint on the collapsed strip keeps its
+             * own short transition; that one is a hover affordance, not a layout
+             * change.
+             */
             // While dragging, the original panel is temporarily removed from flow
             // so BOTH docks reflow live (source redistributes/empties, target opens
             // a slot). A placeholder shows where it will land.
@@ -701,7 +826,15 @@ declare global {
     }
     function loadLayout(): Persisted {
         try {
-            const raw = localStorage.getItem(LS_KEY);
+            /*
+             * One-time adoption of the pre-scoping key so upgrading to a
+             * scoped LS_KEY doesn't reset every existing install's dock
+             * layout back to defaults. Left in place afterwards — another
+             * install sharing this origin may still be reading it. The next
+             * WRITE (persistPanel/persistDock) always targets the scoped
+             * key, so this only ever fires until the first save.
+             */
+            const raw = localStorage.getItem(LS_KEY) ?? localStorage.getItem(LEGACY_LS_KEY);
             const parsed = raw ? JSON.parse(raw) : null;
             return {
                 panels: parsed?.panels && typeof parsed.panels === 'object' ? parsed.panels : {},
@@ -1151,6 +1284,10 @@ declare global {
             saveDockLayout(fromDock);
             if (fromPos) cleanupDock(fromPos); // source emptied → iframe reclaims its space
         }
+        // Both ends changed membership: the target gained a panel and may now
+        // hold two open ones, and the source lost one and may be left all-closed.
+        enforceAccordion(position);
+        if (fromPos && fromPos !== position) enforceAccordion(fromPos);
         emitChange();
     }
 
@@ -1270,81 +1407,231 @@ declare global {
      * restores the weighted flex afterwards, so the panel goes back to sharing the
      * dock responsively instead of being frozen at the pixel width it landed on.
      */
-    function animatePanelExtent(entry: PanelEntry): void {
+    /**
+     * Put the panel at its collapsed or expanded extent, immediately.
+     *
+     * Collapsed is a FIXED basis (the strip). Expanded hands the panel back to
+     * the flex algorithm via panelFlex(), so it resumes taking its weighted
+     * share and keeps responding to dock resizes -- pinning it at a measured
+     * pixel value is what used to require an explicit restore step.
+     */
+    function applyPanelExtent(entry: PanelEntry): void {
         const el = entry.el;
-        const collapsed = !!entry.selfCollapsed;
-        const target = panelFlex(el, false);
-        // Side docks stack vertically, so their flex-basis governs HEIGHT.
-        const axis = (): number => {
-            const r = el.getBoundingClientRect();
-            return SIDE(entry.position) ? r.height : r.width;
-        };
-
-        const reduced = typeof window.matchMedia === 'function'
-            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        if (reduced) { el.style.flex = target; return; }
-
-        const from = axis();
-        el.style.transition = 'none';
-        el.style.flex = target;
-        const to = collapsed ? PANEL_COLLAPSED_EXTENT : axis();
-        el.style.flex = '0 0 ' + from + 'px';
-        void el.offsetWidth; // force the start value to take effect
-        el.style.transition = '';
-        el.style.flex = '0 0 ' + to + 'px';
-
-        if (collapsed) return; // the collapsed state IS a fixed basis — nothing to restore
-
-        // Hand the panel back to the flex algorithm once it has arrived. Guarded by
-        // a timeout as well as transitionend: a transition that never starts (the
-        // extent was already correct) fires no event, and the panel would stay
-        // pinned at a pixel width that stops responding to dock resizes.
-        let done = false;
-        const restore = (): void => {
-            if (done) return;
-            done = true;
-            el.removeEventListener('transitionend', onEnd);
-            // Only restore if this panel is still expanded — a fast double-click
-            // may have collapsed it again while the animation was in flight.
-            if (!registry.get(el.dataset.brxId || '')?.selfCollapsed) {
-                /*
-                 * Hand back to the flex algorithm WITHOUT animating the handover.
-                 *
-                 * The weighted flex sets flex-basis to 0 and flex-grow to the
-                 * panel's weight. flex-basis is the property being transitioned,
-                 * so leaving the transition on made the basis ease 602px -> 0
-                 * while the grow jumped to its full weight immediately: for those
-                 * frames the panel measured basis PLUS its share of free space,
-                 * visibly overshooting its final width and then easing back down.
-                 * Reported exactly that way — "it overshoots and then returns".
-                 */
-                el.style.transition = 'none';
-                el.style.flex = panelFlex(el, false);
-                void el.offsetWidth;
-                el.style.transition = '';
-            }
-        };
-        const onEnd = (e: TransitionEvent): void => {
-            if (e.target === el && e.propertyName === 'flex-basis') restore();
-        };
-        el.addEventListener('transitionend', onEnd);
-        window.setTimeout(restore, PANEL_ANIM_MS + 60);
+        el.style.flex = entry.selfCollapsed
+            ? '0 0 ' + PANEL_COLLAPSED_EXTENT + 'px'
+            : panelFlex(el, false);
     }
 
     /** Collapse or expand ONE panel, persist it, and reflow its dock. */
-    function setPanelCollapsed(idOrEl: string | HTMLElement, collapsed: boolean): void {
+    /**
+     * @param cascaded Internal. Set on the calls this function makes to the
+     *   siblings of a panel being expanded in accordion mode. It suppresses
+     *   BOTH the accordion branch (so a cascade cannot start its own) and the
+     *   per-sibling `emitChange()` — the expanding panel emits once at the end,
+     *   covering the whole group rather than firing N times for one gesture.
+     */
+    function setPanelCollapsed(
+        idOrEl: string | HTMLElement,
+        collapsed: boolean,
+        cascaded?: boolean,
+    ): void {
         const id = typeof idOrEl === 'string' ? idOrEl : idOrEl.dataset.brxId;
         const entry = id ? registry.get(id) : undefined;
         if (!entry || !id) return;
         if (!!entry.selfCollapsed === !!collapsed) return;
+
+        /*
+         * Accordion mode: expanding a panel collapses the others sharing its
+         * dock, so one dock shows one panel at a time.
+         *
+         * Only EXPANSION triggers this, which is what makes the recursion
+         * safe without a guard flag: every call below collapses, and a
+         * collapse never re-enters this branch. `cascaded` is belt-and-braces
+         * for that, and does the emit-coalescing work regardless.
+         *
+         * Run BEFORE this panel expands. Collapsing first means the dock never
+         * momentarily holds two expanded panels, so the row reflows once
+         * instead of twice — visible as a jump on a top/bottom dock, where the
+         * panels share a width budget.
+         *
+         * Scoped to `entry.position`, so a panel expanding in the bottom dock
+         * leaves a side dock alone. That is the "same doc location" rule.
+         */
+        if (accordionMode && !collapsed && !cascaded) {
+            registry.forEach((other, otherId) => {
+                if (otherId === id) return;
+                if (other.position !== entry.position) return;
+                if (other.selfCollapsed) return;
+                // A hidden panel has no visible extent to reclaim, and
+                // collapsing it would persist a state change the user never saw.
+                if (other.el.style.display === 'none') return;
+                setPanelCollapsed(otherId, true, true);
+            });
+        }
 
         entry.selfCollapsed = !!collapsed;
         entry.el.classList.toggle(PANEL_SELF_COLLAPSED_CLASS, !!collapsed);
         syncPanelToggle(entry);
         persistPanel(id, { selfCollapsed: !!collapsed });
 
-        animatePanelExtent(entry);
-        emitChange();
+        applyPanelExtent(entry);
+        if (!cascaded) {
+            syncDockAutoCollapse(entry);
+            emitChange();
+        }
+    }
+
+    /**
+     * Make every dock (or one) satisfy the accordion invariant.
+     *
+     * THE INVARIANT: a dock holding any visible panel shows exactly one
+     * expanded panel. Not "at most one" — a dock that ends up with all its
+     * panels collapsed gets its first one opened, so a dock is never a row of
+     * closed strips with nothing to read.
+     *
+     * WHY THIS EXISTS AT ALL. `setPanelCollapsed` enforces accordion only on
+     * EXPANSION, which covers the gesture that motivated the mode and nothing
+     * else. Every other way a dock's membership changes — a DnD move, a panel
+     * being shown, a new panel registering, the mode being switched on — could
+     * leave two panels open in one dock, so the setting appeared to lapse
+     * exactly when the layout changed under it. Accordion is an invariant, not
+     * a click handler.
+     *
+     * WHICH PANEL STAYS OPEN: the first one that is ALREADY expanded, falling
+     * back to the first panel. Preferring an open panel means an arriving
+     * panel does not steal focus from whatever the user was reading, and the
+     * choice survives a reload, since the persisted expanded panel is the one
+     * kept.
+     *
+     * Cascaded calls throughout, so one gesture emits one change rather than
+     * N — and `syncDockAutoCollapse` runs once per dock afterwards.
+     */
+    function enforceAccordion(position?: DockPosition): void {
+        if (!accordionMode) return;
+
+        let changed = false;
+
+        (position ? [position] : ALL_POSITIONS).forEach((pos) => {
+            const dock = docks.get(pos);
+            if (!dock) return;
+
+            const panels = orderedVisiblePanels(dock);
+            if (panels.length < 1) return; // empty dock: nothing to arbitrate
+
+            /*
+             * ONE panel counts, and the threshold being 1 rather than 2 is
+             * load-bearing. Close the open panel of a two-panel dock — which
+             * the ✕ does, since it HIDES by default — and the dock is left
+             * showing a single closed strip with nothing readable in it. That
+             * is the most ordinary sequence there is, and stopping at 2 misses
+             * it entirely.
+             *
+             * This does NOT stop a lone panel being collapsed deliberately,
+             * because collapsing is not a membership change: `setPanelCollapsed`
+             * never calls this. Only arrivals and departures do, so a dock the
+             * user has closed stays closed, and dock auto-collapse still works.
+             */
+
+            const entryOf = (p: HTMLElement): PanelEntry | undefined => {
+                const id = p.dataset.brxId;
+                return id ? registry.get(id) : undefined;
+            };
+
+            const keep = panels.find((p) => {
+                const e = entryOf(p);
+                return !!e && !e.selfCollapsed;
+            }) ?? panels[0];
+
+            panels.forEach((p) => {
+                const id = p.dataset.brxId;
+                const entry = id ? registry.get(id) : undefined;
+                if (!id || !entry) return;
+                const wantCollapsed = p !== keep;
+                if (!!entry.selfCollapsed === wantCollapsed) return;
+                setPanelCollapsed(id, wantCollapsed, true);
+                changed = true;
+            });
+
+            const keepEntry = entryOf(keep);
+            if (keepEntry) syncDockAutoCollapse(keepEntry);
+        });
+
+        if (changed) emitChange();
+    }
+
+    /**
+     * Turn accordion mode on or off.
+     *
+     * HOST-OWNED and deliberately NOT persisted by the registry: it mirrors a
+     * setting the host stores with the rest of its preferences, the same
+     * arrangement as `setEnabledPositions`. Persisting it here would give one
+     * preference two homes that could disagree.
+     *
+     * Switching it ON now applies the invariant immediately. This REVERSES the
+     * original behaviour, which left existing panels alone on the reasoning
+     * that collapsing panels a user had deliberately open, as a side effect of
+     * ticking a settings box, would be a surprise. In practice the opposite
+     * surprised people more: the box was ticked, two panels stayed open, and
+     * the setting looked broken. Ticking it is a request for the layout it
+     * describes, so the layout is applied.
+     */
+    function setAccordionMode(enabled: boolean): void {
+        const wasOff = !accordionMode;
+        accordionMode = !!enabled;
+        if (accordionMode && wasOff) enforceAccordion();
+    }
+
+    /** Whether expanding a panel collapses the others in its dock. */
+    function isAccordionMode(): boolean {
+        return accordionMode;
+    }
+
+    /**
+     * Collapse a dock once every visible panel in it is collapsed -- and expand
+     * it again as soon as one re-opens.
+     *
+     * ONE idempotent call covers both directions: `setDockCollapsed` no-ops
+     * when the state already matches, so passing `allCollapsed` straight
+     * through collapses on the last panel closing and expands on the first
+     * re-opening, with no separate branch for each.
+     *
+     * Runs only on the OUTERMOST setPanelCollapsed call, so in accordion mode
+     * it sees the settled result rather than the momentary state mid-cascade --
+     * where every sibling is collapsed and the expanding panel has not been
+     * applied yet, which would collapse the dock and immediately reopen it.
+     *
+     * A dock with no visible panels is left alone: it is already display:none
+     * (see setPanelHidden), and "all zero panels are collapsed" is vacuously
+     * true, which would otherwise persist a collapsed state for an empty dock.
+     */
+    function syncDockAutoCollapse(entry: PanelEntry): void {
+        if (!dockAutoCollapse) return;
+        const dock = docks.get(entry.position);
+        if (!dock) return;
+        const panels = visibleRowPanels(dock);
+        if (!panels.length) return;
+        const allCollapsed = panels.every((p) => {
+            const pid = p.dataset.brxId;
+            return !!(pid && registry.get(pid)?.selfCollapsed);
+        });
+        setDockCollapsed(dock, allCollapsed);
+    }
+
+    /**
+     * Turn dock auto-collapse on or off. Host-owned and not persisted here,
+     * same as accordion mode.
+     *
+     * Like accordion mode, switching it ON changes nothing immediately -- it
+     * takes effect on the next panel collapse. Collapsing a dock the moment a
+     * settings box is ticked would be a surprise.
+     */
+    function setDockAutoCollapse(enabled: boolean): void {
+        dockAutoCollapse = !!enabled;
+    }
+
+    /** Whether a dock collapses once all its panels are collapsed. */
+    function isDockAutoCollapse(): boolean {
+        return dockAutoCollapse;
     }
 
     /** Whether one panel is collapsed to its header. */
@@ -1364,6 +1651,48 @@ declare global {
      * input, select, the close ✕, etc.) is ignored, and a real drag only begins
      * after a small movement threshold — so plain clicks on the header still work.
      */
+    /**
+     * While a panel is COLLAPSED, a click anywhere on its strip expands it.
+     *
+     * Collapsed, a panel is a 30px sliver whose only affordance was the small
+     * toggle arrow -- a tiny target beside a large, obviously-panel-shaped area
+     * that did nothing. The rotated name tag is the worst of it: it looks like
+     * the label of a thing you can click, and it already carries
+     * `pointer-events:none`, so presses on it fall through to the panel
+     * element. That is why this listener goes on the PANEL and not the header:
+     * the tag is a SIBLING of the header, so header-bound handlers never see
+     * those clicks at all.
+     *
+     * Expand only. Making the whole header a toggle while EXPANDED would fight
+     * the drag-to-move gesture that already owns it, and would collapse a panel
+     * whenever someone clicked its chrome to bring it forward.
+     *
+     * Distinguishes click from drag with the same 3px slop the dock bar uses,
+     * so dragging a collapsed panel to another dock still works -- the press
+     * that begins a drag must not also expand it on release.
+     */
+    function wireCollapsedClickToExpand(panel: HTMLElement): void {
+        panel.addEventListener('pointerdown', (e: PointerEvent) => {
+            if (e.button !== 0) return;
+            const id = panel.dataset.brxId;
+            if (!id || !registry.get(id)?.selfCollapsed) return;
+            // The toggle button (and any other control) owns its own click.
+            if (isInteractiveTarget(e.target)) return;
+
+            const startX = e.clientX;
+            const startY = e.clientY;
+            const onUp = (ev: PointerEvent): void => {
+                window.removeEventListener('pointerup', onUp);
+                if (Math.abs(ev.clientX - startX) >= COLLAPSED_CLICK_SLOP) return;
+                if (Math.abs(ev.clientY - startY) >= COLLAPSED_CLICK_SLOP) return;
+                // A drag may have moved or re-docked it in the meantime.
+                if (!registry.get(id)?.selfCollapsed) return;
+                setPanelCollapsed(id, false);
+            };
+            window.addEventListener('pointerup', onUp);
+        });
+    }
+
     function wireHeaderDrag(header: HTMLElement, panel: HTMLElement): void {
         header.addEventListener('pointerdown', (e: PointerEvent) => {
             if (e.button !== 0) return;
@@ -1499,6 +1828,15 @@ declare global {
             active = true;
             moved = false;
             startCoord = coordOf(e);
+            if (state.resizeLocked) {
+                /*
+                 * Locked: skip the resize path entirely but leave `active`
+                 * on, so pointerup still sees `moved === false` and toggles
+                 * the dock. A drag degrades to a click rather than dying.
+                 */
+                window.addEventListener('pointerup', onUp);
+                return;
+            }
             startH = state.height; // the dock's resizable extent (height or width)
             bar.setPointerCapture?.(e.pointerId);
             window.addEventListener('pointermove', onMove);
@@ -1585,6 +1923,10 @@ declare global {
         const anyVisible = visibleRowPanels(dock).length > 0;
         dock.el.style.display = anyVisible ? '' : 'none';
         if (panel.dataset.brxId) persistPanel(panel.dataset.brxId, { hidden }); // survive reload
+        // Visibility IS membership as far as accordion is concerned: showing a
+        // panel can put a second open one in the dock, hiding one can empty it
+        // of open panels. Only the visible set is ever considered.
+        enforceAccordion(dock.position);
         emitChange();
     }
 
@@ -1657,7 +1999,69 @@ declare global {
     }
 
     // ── Public API ──────────────────────────────────────────────────────────
+    /**
+     * A dock whose ONLY visible panel is collapsed cannot usefully be resized:
+     * its extent is pinned to the 30px collapsed strip, so dragging the bar
+     * moves nothing. The handle advertised a resize that could not happen.
+     *
+     * Locks the drag and drops the resize cursor; the bar keeps its click, which
+     * still collapses/expands the dock.
+     *
+     * Only when there is exactly ONE visible panel. With two or more, at least
+     * one can be expanded, so the dock has a real extent to drag even while
+     * this particular panel is collapsed.
+     */
+    function syncBarResizeAffordance(): void {
+        docks.forEach((dock) => {
+            if (!dock.bar) return;
+            const panels = visibleRowPanels(dock);
+            const lone = panels.length === 1 ? panels[0] : null;
+            const loneId = lone?.dataset.brxId;
+            const locked = !!(loneId && registry.get(loneId)?.selfCollapsed);
+            if (!!dock.resizeLocked === locked) return;
+            dock.resizeLocked = locked;
+            if (locked) dock.bar.setAttribute('data-brx-fixed', 'true');
+            else dock.bar.removeAttribute('data-brx-fixed');
+            dock.bar.setAttribute(
+                'aria-label',
+                locked ? 'Collapse / expand panel' : 'Collapse / expand panel (drag to resize)',
+            );
+        });
+    }
+
+    /**
+     * Hide any divider whose neighbours cannot be resized against each other.
+     *
+     * A divider drags the PAIR either side of it. A collapsed panel is pinned to
+     * a fixed basis, so if either neighbour is collapsed the drag has nothing to
+     * redistribute -- the handle was inert, and worse, it advertised a resize
+     * with an ew-resize cursor.
+     *
+     * Walks the DOM rather than the registry because dividers are positional:
+     * what matters is which panels currently sit either side of this element,
+     * which repackRows() can change without any panel's own state changing.
+     */
+    function syncDividerAffordance(): void {
+        docks.forEach((dock) => {
+            const dividers = dock.rowsEl.querySelectorAll('.' + DIVIDER_CLASS);
+            for (let i = 0; i < dividers.length; i++) {
+                const d = dividers[i] as HTMLElement;
+                const sides = [d.previousElementSibling, d.nextElementSibling];
+                const dead = sides.some((el) => {
+                    const id = (el as HTMLElement | null)?.dataset?.brxId;
+                    return !!(id && registry.get(id)?.selfCollapsed);
+                });
+                if (dead) d.setAttribute('data-brx-fixed', 'true');
+                else d.removeAttribute('data-brx-fixed');
+            }
+        });
+    }
+
     function emitChange(): void {
+        syncDividerAffordance();
+        // Register / unregister / collapse / move / hide all land here, which is
+        // exactly the set that can change whether a dock is still resizable.
+        syncBarResizeAffordance();
         // Something about the dock layout changed (register/unregister/collapse/
         // move/enabled-positions) — re-feed Bricks the corrected available space.
         // Unconditional (ahead of the listeners.size guard below), since this must
@@ -1778,6 +2182,10 @@ declare global {
         // when the value equals the default. Other panels already in the dock keep
         // their state; they aren't re-notified just because a sibling joined.
         o.onCollapseChange?.(dock.collapsed);
+        // A new panel joining a dock that already had one. Idempotent, so the
+        // run of registrations during boot settles on a single open panel
+        // rather than fighting itself.
+        enforceAccordion(dock.position);
         emitAdd(id);
         emitChange();
 
@@ -1830,6 +2238,8 @@ declare global {
             saveDockLayout(dock); // persist the new order/widths
         }
         cleanupDock(entry.position);
+        // Removing the one open panel can leave its dock-mates all collapsed.
+        enforceAccordion(entry.position);
         emitRemove(id);
         emitChange();
     }
@@ -1985,6 +2395,7 @@ declare global {
 
         // The whole header is the drag handle (the grip is just a visual cue).
         wireHeaderDrag(header, el);
+        wireCollapsedClickToExpand(el);
 
         if (closeBtn) {
             const closeMode = o.closeMode === 'destroy' ? 'destroy' : 'hide';
@@ -2030,7 +2441,7 @@ declare global {
         emitChange();
     }
 
-    const api: BrxCommonPanels = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setEnabledPositions, recalc, list, on, version: VERSION };
+    const api: BrxCommonPanels = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setAccordionMode, isAccordionMode, setDockAutoCollapse, isDockAutoCollapse, setEnabledPositions, recalc, list, on, version: VERSION };
     window.BRX_Common = window.BRX_Common || {};
     window.BRX_Common.panels = api;
 
