@@ -312,19 +312,43 @@ declare global {
      * proxied under one origin. Without scoping, whichever install's dock was
      * last resized/collapsed silently overwrote the other's saved layout.
      *
-     * This package has zero WordPress-side dependencies (see the file banner),
-     * so unlike its consumers there is no server-computed site key available —
-     * it derives one purely from `window.location`: the origin plus whatever
-     * precedes `/wp-admin` in the path. That prefix is the one thing that
-     * reliably differs between two installs sharing an origin (each lives at
-     * its own subdirectory) while staying IDENTICAL for the SAME install
-     * across every page it's opened on — post id, builder query args, and
-     * everything else Bricks varies all live AFTER `/wp-admin`, never before
-     * it. Not cryptographic: a hash collision here means two installs briefly
-     * share a dock layout, not a security issue — this key holds UI state.
+     * PREFERRED: the host sets `window.BRX_COMMON_PANELS_SCOPE` to a stable
+     * per-install string before this script runs. Hosts generally have a
+     * server-computed site identifier already (a hash of the site URL and
+     * table prefix, say) which is exactly right and costs nothing to pass.
+     *
+     * FALLBACK, when no host scope is set: derive one from `window.location`.
+     * This is a heuristic and it has a known weakness — see below.
      */
     function siteScopeSuffix(): string {
         try {
+            const hostScope = (window as unknown as Record<string, unknown>)
+                .BRX_COMMON_PANELS_SCOPE;
+            if (typeof hostScope === 'string' && hostScope) {
+                return '_' + hostScope.replace(/[^A-Za-z0-9_-]/g, '');
+            }
+
+            /*
+             * Location fallback: origin plus whatever precedes /wp-admin.
+             *
+             * This was written for the wp-admin URL shape, where everything
+             * that varies per page (post id, query args) sits AFTER /wp-admin
+             * and the prefix is therefore stable per install.
+             *
+             * It is wrong whenever the builder runs on the FRONT END —
+             * '/my-page/?builder=run' has no /wp-admin at all, so the whole
+             * page path gets hashed and every page gets its OWN layout. That
+             * is not theoretical: Bricks' builder is a front-end builder, so
+             * this was the normal case, and a user's docks were collapsed on
+             * one page and expanded on another with no way to tell why.
+             *
+             * Origin-only would fix that but would abandon the subdirectory
+             * separation this function exists for, so the fallback keeps the
+             * old behaviour and hosts that care pass a scope instead.
+             *
+             * Not cryptographic: a collision means two installs briefly share
+             * a dock layout, not a security issue — this key holds UI state.
+             */
             const path = location.pathname;
             const idx = path.indexOf('/wp-admin');
             const base = location.origin + (idx >= 0 ? path.slice(0, idx) : path);
@@ -340,6 +364,33 @@ declare global {
     const LS_KEY = 'brx-common-panels' + siteScopeSuffix();
     /** Pre-scoping key name, for one-time adoption in loadLayout() below. */
     const LEGACY_LS_KEY = 'brx-common-panels';
+
+    /**
+     * Find a layout saved under the OLD location-derived key.
+     *
+     * A host adopting `BRX_COMMON_PANELS_SCOPE` changes LS_KEY, which would
+     * otherwise reset every dock to defaults on the next load. Worse for the
+     * front-end-builder case being fixed here: that user has a DIFFERENT saved
+     * layout per page, and there is no single correct one to carry forward.
+     *
+     * Picking the current page's is the least surprising choice — it is the
+     * layout in front of them at the moment of the upgrade. Read-only, and
+     * only consulted when the new key holds nothing.
+     */
+    function legacyLocationKey(): string {
+        try {
+            const path = location.pathname;
+            const idx = path.indexOf('/wp-admin');
+            const base = location.origin + (idx >= 0 ? path.slice(0, idx) : path);
+            let hash = 0;
+            for (let i = 0; i < base.length; i++) {
+                hash = (hash * 31 + base.charCodeAt(i)) | 0;
+            }
+            return 'brx-common-panels_' + (hash >>> 0).toString(36);
+        } catch {
+            return LEGACY_LS_KEY;
+        }
+    }
     /** Set on the wrapper while Bricks is actively scale-to-fitting the canvas
      *  (transform:scale(h), h!==1) — see correctBricksPreviewMeasurements(). */
     const SCALED_ATTR = 'data-brx-scaled';
@@ -834,7 +885,9 @@ declare global {
              * WRITE (persistPanel/persistDock) always targets the scoped
              * key, so this only ever fires until the first save.
              */
-            const raw = localStorage.getItem(LS_KEY) ?? localStorage.getItem(LEGACY_LS_KEY);
+            const raw = localStorage.getItem(LS_KEY)
+                ?? localStorage.getItem(legacyLocationKey())
+                ?? localStorage.getItem(LEGACY_LS_KEY);
             const parsed = raw ? JSON.parse(raw) : null;
             return {
                 panels: parsed?.panels && typeof parsed.panels === 'object' ? parsed.panels : {},

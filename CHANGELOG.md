@@ -4,6 +4,17 @@ All notable changes to `brx-common-panels` (the shared, collision-free dock mana
 
 This package lives in-tree at `packages/brx-common-panels/` inside the `ab-bricks-productivity` plugin repo, which is its source of truth. It's automatically mirrored to its own public repo, [wpeasy/brx-common-panels](https://github.com/wpeasy/brx-common-panels), by a GitHub Action on every push to `main` that touches this folder — the mirror publishes whatever is committed here under the version tag in `package.json`, so **every entry below corresponds to a real published tag** on the standalone repo.
 
+## 0.33.0 - 2026-09-12
+
+### Fixed
+
+- **Dock layout was saved per PAGE, not per install, whenever the builder runs on the front end.** `siteScopeSuffix()` hashed the origin plus everything before `/wp-admin`, on the assumption that only the part after `/wp-admin` varies per page. A front-end builder URL (`/some-page/?builder=run`) contains no `/wp-admin`, so the whole page path was hashed and each page got its own layout — panels collapsed on one page and expanded on another, with no way for the user to tell why.
+
+### Added
+
+- **`window.BRX_COMMON_PANELS_SCOPE`** — hosts can supply a stable per-install string (most already have a server-computed site identifier) and the registry will scope its layout key to that instead of guessing from the URL. The location heuristic remains as the fallback for hosts that set nothing, so existing embeds are unaffected.
+- When a host adopts the scope, a layout saved under the old location-derived key for the CURRENT page is adopted once, so upgrading does not reset the user's docks to defaults.
+
 ## [Unreleased]
 
 ---

@@ -1,4 +1,4 @@
-/* brx-common-panels v0.32.0 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
+/* brx-common-panels v0.33.0 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
 "use strict";
 (() => {
   var __defProp = Object.defineProperty;
@@ -23,7 +23,7 @@
   (function bootstrap() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     if (window.BRX_Common && window.BRX_Common.panels) return;
-    const VERSION = true ? "0.32.0" : "0.0.0-dev";
+    const VERSION = true ? "0.33.0" : "0.0.0-dev";
     const PREVIEW_ID = "bricks-preview";
     const WRAPPER_ID = "bricks-builder-iframe-wrapper";
     const HOST_CLASS = "brx-common-host";
@@ -52,6 +52,10 @@
     const STYLE_ID = "brx-common-panels-style";
     function siteScopeSuffix() {
       try {
+        const hostScope = window.BRX_COMMON_PANELS_SCOPE;
+        if (typeof hostScope === "string" && hostScope) {
+          return "_" + hostScope.replace(/[^A-Za-z0-9_-]/g, "");
+        }
         const path = location.pathname;
         const idx = path.indexOf("/wp-admin");
         const base = location.origin + (idx >= 0 ? path.slice(0, idx) : path);
@@ -66,6 +70,20 @@
     }
     const LS_KEY = "brx-common-panels" + siteScopeSuffix();
     const LEGACY_LS_KEY = "brx-common-panels";
+    function legacyLocationKey() {
+      try {
+        const path = location.pathname;
+        const idx = path.indexOf("/wp-admin");
+        const base = location.origin + (idx >= 0 ? path.slice(0, idx) : path);
+        let hash = 0;
+        for (let i = 0; i < base.length; i++) {
+          hash = hash * 31 + base.charCodeAt(i) | 0;
+        }
+        return "brx-common-panels_" + (hash >>> 0).toString(36);
+      } catch (e) {
+        return LEGACY_LS_KEY;
+      }
+    }
     const SCALED_ATTR = "data-brx-scaled";
     const DEFAULT_HEIGHT = 300;
     const DEFAULT_MIN = 80;
@@ -418,9 +436,9 @@
       correctBricksPreviewMeasurements();
     }
     function loadLayout() {
-      var _a;
+      var _a, _b;
       try {
-        const raw = (_a = localStorage.getItem(LS_KEY)) != null ? _a : localStorage.getItem(LEGACY_LS_KEY);
+        const raw = (_b = (_a = localStorage.getItem(LS_KEY)) != null ? _a : localStorage.getItem(legacyLocationKey())) != null ? _b : localStorage.getItem(LEGACY_LS_KEY);
         const parsed = raw ? JSON.parse(raw) : null;
         return {
           panels: (parsed == null ? void 0 : parsed.panels) && typeof parsed.panels === "object" ? parsed.panels : {},
