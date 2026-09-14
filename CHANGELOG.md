@@ -4,6 +4,12 @@ All notable changes to `brx-common-panels` (the shared, collision-free dock mana
 
 This package lives in-tree at `packages/brx-common-panels/` inside the `ab-bricks-productivity` plugin repo, which is its source of truth. It's automatically mirrored to its own public repo, [wpeasy/brx-common-panels](https://github.com/wpeasy/brx-common-panels), by a GitHub Action on every push to `main` that touches this folder — the mirror publishes whatever is committed here under the version tag in `package.json`, so **every entry below corresponds to a real published tag** on the standalone repo.
 
+## 0.34.0 - 2026-09-12
+
+### Fixed
+
+- **A collapsed panel could only be dragged by its toggle button's wrapper.** The drag-to-move handle was bound to the panel header, and collapsing shrinks the header to the toggle button alone, so the rest of the strip -- the rotated name tag and the run of the bar past it -- was inert for dragging even though it looks like the thing you should grab. The whole collapsed strip is now the drag handle (the tag is `pointer-events:none`, so those presses land on the panel element, where the listener now also lives), and the strip shows a `grab` cursor. Click-to-expand keeps working: the two gestures were already separated by the movement threshold, and a press on the toggle button still belongs to the button.
+
 ## 0.33.0 - 2026-09-12
 
 ### Fixed

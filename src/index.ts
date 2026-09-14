@@ -800,7 +800,7 @@ declare global {
              * by the fixed strip extent rather than widening it, because panels
              * are already box-sizing:border-box.
              */
-            '.' + PANEL_SELF_COLLAPSED_CLASS + '{background:color-mix(in srgb,var(--builder-color-accent,#ffd64f) 12%,var(--builder-bg-2,#22262b)) !important;border:1px solid var(--builder-border,#3a3a3a);margin:1px;transition:background .12s ease,color .12s ease,border-color .12s ease;}',
+            '.' + PANEL_SELF_COLLAPSED_CLASS + '{background:color-mix(in srgb,var(--builder-color-accent,#ffd64f) 12%,var(--builder-bg-2,#22262b)) !important;border:1px solid var(--builder-border,#3a3a3a);margin:1px;cursor:grab;transition:background .12s ease,color .12s ease,border-color .12s ease;}',
             '.' + PANEL_SELF_COLLAPSED_CLASS + ':hover{border-color:var(--builder-color-accent,#ffd64f);}',
             '.' + PANEL_SELF_COLLAPSED_CLASS + ':hover{background:var(--builder-color-accent,#ffd64f) !important;color:var(--builder-color-accent-inverse,#1a1c20) !important;}',
             '.' + PANEL_SELF_COLLAPSED_CLASS + ':hover>.' + PANEL_TAG_CLASS + '{color:inherit;opacity:1;}',
@@ -1699,12 +1699,6 @@ declare global {
     }
 
     /**
-     * Make the WHOLE header a drag handle: press-and-drag anywhere on it to move
-     * the panel between / within docks. A press on an interactive control (button,
-     * input, select, the close ✕, etc.) is ignored, and a real drag only begins
-     * after a small movement threshold — so plain clicks on the header still work.
-     */
-    /**
      * While a panel is COLLAPSED, a click anywhere on its strip expands it.
      *
      * Collapsed, a panel is a 30px sliver whose only affordance was the small
@@ -1746,81 +1740,105 @@ declare global {
         });
     }
 
+    /**
+     * Make the WHOLE header a drag handle: press-and-drag anywhere on it to move
+     * the panel between / within docks. A press on an interactive control (button,
+     * input, select, the close ✕, etc.) is ignored, and a real drag only begins
+     * after a small movement threshold — so plain clicks on the header still work.
+     *
+     * While the panel is COLLAPSED the whole strip is the handle, not just the
+     * header. Collapsed, the header shrinks to the toggle button's wrapper, so
+     * binding the drag there left most of the strip -- the rotated name tag and
+     * the run of the bar past it -- inert. The tag is `pointer-events:none` and
+     * a sibling of the header, so those presses land on the PANEL element and
+     * a header-bound listener never sees them (the same reason
+     * wireCollapsedClickToExpand lives on the panel). The panel-bound listener
+     * ignores presses inside the header: those bubble up from the header's own
+     * listener, and handling them twice would start two drags off one press.
+     */
     function wireHeaderDrag(header: HTMLElement, panel: HTMLElement): void {
-        header.addEventListener('pointerdown', (e: PointerEvent) => {
-            if (e.button !== 0) return;
-            if (isInteractiveTarget(e.target)) return; // let controls do their thing
-
-            const startX = e.clientX;
-            const startY = e.clientY;
-            let started = false;
-            let ghost: HTMLElement | null = null;
-            let placeholder: HTMLElement | null = null;
-            let target = resolveDropTarget(startX, startY, panel);
-
-            const moveGhost = (ev: PointerEvent): void => {
-                if (ghost) ghost.style.transform = 'translate(' + (ev.clientX + 12) + 'px,' + (ev.clientY + 12) + 'px)';
-            };
-
-            const begin = (): void => {
-                started = true;
-                // Suppress selection (no blue iframe) for the duration of the drag.
-                document.documentElement.classList.add(DRAG_ACTIVE_CLASS);
-                try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
-                ghost = document.createElement('div');
-                ghost.className = GHOST_CLASS;
-                const titleEl = panel.querySelector('.' + PANEL_TITLE_CLASS) as HTMLElement | null;
-                const headEl = panel.querySelector('.' + PANEL_HEADER_CLASS) as HTMLElement | null;
-                ghost.textContent = (titleEl?.textContent || headEl?.textContent || 'Panel').trim().slice(0, 28) || 'Panel';
-                document.body.appendChild(ghost);
-                panel.classList.add(DRAGGING_CLASS);
-                placeholder = document.createElement('div');
-                placeholder.className = PLACEHOLDER_CLASS;
-                // Make every PERMITTED dock exist + show a drop zone, so the panel can
-                // be dragged into an empty one (otherwise there'd be nothing to aim at).
-                permittedPositions(entryForEl(panel)?.allowed).forEach((pos) => {
-                    const d = docks.get(pos) || ensureDock(pos, {});
-                    d.el.classList.add(DOCK_DRAG_CLASS);
-                    // A collapsed dock is just its bar — reveal its drop zone (without
-                    // touching the logical collapsed state) so it can be dragged into.
-                    if (d.collapsed) d.el.removeAttribute('data-collapsed');
-                });
-            };
-
-            const onMove = (ev: PointerEvent): void => {
-                if (!started) {
-                    if (Math.abs(ev.clientX - startX) < 4 && Math.abs(ev.clientY - startY) < 4) return;
-                    begin(); // crossed the threshold — it's a drag, not a click
-                }
-                moveGhost(ev);
-                target = resolveDropTarget(ev.clientX, ev.clientY, panel);
-                reflowDragPreview(placeholder!, panel, target);
-            };
-            const onUp = (): void => {
-                window.removeEventListener('pointermove', onMove);
-                window.removeEventListener('pointerup', onUp);
-                document.documentElement.classList.remove(DRAG_ACTIVE_CLASS);
-                if (!started) return; // a click, not a drag — leave everything as-is
-                if (ghost?.parentElement) ghost.remove();
-                if (placeholder?.parentElement) placeholder.remove();
-                docks.forEach((d) => {
-                    d.el.style.display = '';
-                    d.el.classList.remove(DOCK_DRAG_CLASS);
-                    // Re-hide any collapsed dock we revealed for the drag.
-                    if (d.collapsed) d.el.setAttribute('data-collapsed', 'true');
-                });
-                panel.classList.remove(DRAGGING_CLASS);
-                // Dropping a panel into a collapsed dock expands it for good (you can't
-                // see the panel you just dropped otherwise).
-                const dropDock = docks.get(target.position);
-                if (dropDock?.collapsed) setDockCollapsed(dropDock, false);
-                movePanelTo(panel, target.position, target.index);
-                // Drop the empty drop-zone dock(s) we may have spun up for the drag.
-                ALL_POSITIONS.forEach((pos) => cleanupDock(pos));
-            };
-            window.addEventListener('pointermove', onMove);
-            window.addEventListener('pointerup', onUp);
+        header.addEventListener('pointerdown', (e: PointerEvent) => startPanelDrag(e, panel));
+        panel.addEventListener('pointerdown', (e: PointerEvent) => {
+            const id = panel.dataset.brxId;
+            if (!id || !registry.get(id)?.selfCollapsed) return;
+            if (header.contains(e.target as Node)) return;
+            startPanelDrag(e, panel);
         });
+    }
+
+    function startPanelDrag(e: PointerEvent, panel: HTMLElement): void {
+        if (e.button !== 0) return;
+        if (isInteractiveTarget(e.target)) return; // let controls do their thing
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let started = false;
+        let ghost: HTMLElement | null = null;
+        let placeholder: HTMLElement | null = null;
+        let target = resolveDropTarget(startX, startY, panel);
+
+        const moveGhost = (ev: PointerEvent): void => {
+            if (ghost) ghost.style.transform = 'translate(' + (ev.clientX + 12) + 'px,' + (ev.clientY + 12) + 'px)';
+        };
+
+        const begin = (): void => {
+            started = true;
+            // Suppress selection (no blue iframe) for the duration of the drag.
+            document.documentElement.classList.add(DRAG_ACTIVE_CLASS);
+            try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+            ghost = document.createElement('div');
+            ghost.className = GHOST_CLASS;
+            const titleEl = panel.querySelector('.' + PANEL_TITLE_CLASS) as HTMLElement | null;
+            const headEl = panel.querySelector('.' + PANEL_HEADER_CLASS) as HTMLElement | null;
+            ghost.textContent = (titleEl?.textContent || headEl?.textContent || 'Panel').trim().slice(0, 28) || 'Panel';
+            document.body.appendChild(ghost);
+            panel.classList.add(DRAGGING_CLASS);
+            placeholder = document.createElement('div');
+            placeholder.className = PLACEHOLDER_CLASS;
+            // Make every PERMITTED dock exist + show a drop zone, so the panel can
+            // be dragged into an empty one (otherwise there'd be nothing to aim at).
+            permittedPositions(entryForEl(panel)?.allowed).forEach((pos) => {
+                const d = docks.get(pos) || ensureDock(pos, {});
+                d.el.classList.add(DOCK_DRAG_CLASS);
+                // A collapsed dock is just its bar — reveal its drop zone (without
+                // touching the logical collapsed state) so it can be dragged into.
+                if (d.collapsed) d.el.removeAttribute('data-collapsed');
+            });
+        };
+
+        const onMove = (ev: PointerEvent): void => {
+            if (!started) {
+                if (Math.abs(ev.clientX - startX) < 4 && Math.abs(ev.clientY - startY) < 4) return;
+                begin(); // crossed the threshold — it's a drag, not a click
+            }
+            moveGhost(ev);
+            target = resolveDropTarget(ev.clientX, ev.clientY, panel);
+            reflowDragPreview(placeholder!, panel, target);
+        };
+        const onUp = (): void => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            document.documentElement.classList.remove(DRAG_ACTIVE_CLASS);
+            if (!started) return; // a click, not a drag — leave everything as-is
+            if (ghost?.parentElement) ghost.remove();
+            if (placeholder?.parentElement) placeholder.remove();
+            docks.forEach((d) => {
+                d.el.style.display = '';
+                d.el.classList.remove(DOCK_DRAG_CLASS);
+                // Re-hide any collapsed dock we revealed for the drag.
+                if (d.collapsed) d.el.setAttribute('data-collapsed', 'true');
+            });
+            panel.classList.remove(DRAGGING_CLASS);
+            // Dropping a panel into a collapsed dock expands it for good (you can't
+            // see the panel you just dropped otherwise).
+            const dropDock = docks.get(target.position);
+            if (dropDock?.collapsed) setDockCollapsed(dropDock, false);
+            movePanelTo(panel, target.position, target.index);
+            // Drop the empty drop-zone dock(s) we may have spun up for the drag.
+            ALL_POSITIONS.forEach((pos) => cleanupDock(pos));
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
     }
 
     /**

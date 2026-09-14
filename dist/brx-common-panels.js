@@ -1,4 +1,4 @@
-/* brx-common-panels v0.33.0 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
+/* brx-common-panels v0.34.0 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
 "use strict";
 (() => {
   var __defProp = Object.defineProperty;
@@ -23,7 +23,7 @@
   (function bootstrap() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     if (window.BRX_Common && window.BRX_Common.panels) return;
-    const VERSION = true ? "0.33.0" : "0.0.0-dev";
+    const VERSION = true ? "0.34.0" : "0.0.0-dev";
     const PREVIEW_ID = "bricks-preview";
     const WRAPPER_ID = "bricks-builder-iframe-wrapper";
     const HOST_CLASS = "brx-common-host";
@@ -380,7 +380,7 @@
          * by the fixed strip extent rather than widening it, because panels
          * are already box-sizing:border-box.
          */
-        "." + PANEL_SELF_COLLAPSED_CLASS + "{background:color-mix(in srgb,var(--builder-color-accent,#ffd64f) 12%,var(--builder-bg-2,#22262b)) !important;border:1px solid var(--builder-border,#3a3a3a);margin:1px;transition:background .12s ease,color .12s ease,border-color .12s ease;}",
+        "." + PANEL_SELF_COLLAPSED_CLASS + "{background:color-mix(in srgb,var(--builder-color-accent,#ffd64f) 12%,var(--builder-bg-2,#22262b)) !important;border:1px solid var(--builder-border,#3a3a3a);margin:1px;cursor:grab;transition:background .12s ease,color .12s ease,border-color .12s ease;}",
         "." + PANEL_SELF_COLLAPSED_CLASS + ":hover{border-color:var(--builder-color-accent,#ffd64f);}",
         "." + PANEL_SELF_COLLAPSED_CLASS + ":hover{background:var(--builder-color-accent,#ffd64f) !important;color:var(--builder-color-accent-inverse,#1a1c20) !important;}",
         "." + PANEL_SELF_COLLAPSED_CLASS + ":hover>." + PANEL_TAG_CLASS + "{color:inherit;opacity:1;}",
@@ -946,71 +946,79 @@
       });
     }
     function wireHeaderDrag(header, panel) {
-      header.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        if (isInteractiveTarget(e.target)) return;
-        const startX = e.clientX;
-        const startY = e.clientY;
-        let started = false;
-        let ghost = null;
-        let placeholder = null;
-        let target = resolveDropTarget(startX, startY, panel);
-        const moveGhost = (ev) => {
-          if (ghost) ghost.style.transform = "translate(" + (ev.clientX + 12) + "px," + (ev.clientY + 12) + "px)";
-        };
-        const begin = () => {
-          var _a, _b;
-          started = true;
-          document.documentElement.classList.add(DRAG_ACTIVE_CLASS);
-          try {
-            (_a = window.getSelection()) == null ? void 0 : _a.removeAllRanges();
-          } catch (e2) {
-          }
-          ghost = document.createElement("div");
-          ghost.className = GHOST_CLASS;
-          const titleEl = panel.querySelector("." + PANEL_TITLE_CLASS);
-          const headEl = panel.querySelector("." + PANEL_HEADER_CLASS);
-          ghost.textContent = ((titleEl == null ? void 0 : titleEl.textContent) || (headEl == null ? void 0 : headEl.textContent) || "Panel").trim().slice(0, 28) || "Panel";
-          document.body.appendChild(ghost);
-          panel.classList.add(DRAGGING_CLASS);
-          placeholder = document.createElement("div");
-          placeholder.className = PLACEHOLDER_CLASS;
-          permittedPositions((_b = entryForEl(panel)) == null ? void 0 : _b.allowed).forEach((pos) => {
-            const d = docks.get(pos) || ensureDock(pos, {});
-            d.el.classList.add(DOCK_DRAG_CLASS);
-            if (d.collapsed) d.el.removeAttribute("data-collapsed");
-          });
-        };
-        const onMove = (ev) => {
-          if (!started) {
-            if (Math.abs(ev.clientX - startX) < 4 && Math.abs(ev.clientY - startY) < 4) return;
-            begin();
-          }
-          moveGhost(ev);
-          target = resolveDropTarget(ev.clientX, ev.clientY, panel);
-          reflowDragPreview(placeholder, panel, target);
-        };
-        const onUp = () => {
-          window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", onUp);
-          document.documentElement.classList.remove(DRAG_ACTIVE_CLASS);
-          if (!started) return;
-          if (ghost == null ? void 0 : ghost.parentElement) ghost.remove();
-          if (placeholder == null ? void 0 : placeholder.parentElement) placeholder.remove();
-          docks.forEach((d) => {
-            d.el.style.display = "";
-            d.el.classList.remove(DOCK_DRAG_CLASS);
-            if (d.collapsed) d.el.setAttribute("data-collapsed", "true");
-          });
-          panel.classList.remove(DRAGGING_CLASS);
-          const dropDock = docks.get(target.position);
-          if (dropDock == null ? void 0 : dropDock.collapsed) setDockCollapsed(dropDock, false);
-          movePanelTo(panel, target.position, target.index);
-          ALL_POSITIONS.forEach((pos) => cleanupDock(pos));
-        };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
+      header.addEventListener("pointerdown", (e) => startPanelDrag(e, panel));
+      panel.addEventListener("pointerdown", (e) => {
+        var _a;
+        const id = panel.dataset.brxId;
+        if (!id || !((_a = registry.get(id)) == null ? void 0 : _a.selfCollapsed)) return;
+        if (header.contains(e.target)) return;
+        startPanelDrag(e, panel);
       });
+    }
+    function startPanelDrag(e, panel) {
+      if (e.button !== 0) return;
+      if (isInteractiveTarget(e.target)) return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let started = false;
+      let ghost = null;
+      let placeholder = null;
+      let target = resolveDropTarget(startX, startY, panel);
+      const moveGhost = (ev) => {
+        if (ghost) ghost.style.transform = "translate(" + (ev.clientX + 12) + "px," + (ev.clientY + 12) + "px)";
+      };
+      const begin = () => {
+        var _a, _b;
+        started = true;
+        document.documentElement.classList.add(DRAG_ACTIVE_CLASS);
+        try {
+          (_a = window.getSelection()) == null ? void 0 : _a.removeAllRanges();
+        } catch (e2) {
+        }
+        ghost = document.createElement("div");
+        ghost.className = GHOST_CLASS;
+        const titleEl = panel.querySelector("." + PANEL_TITLE_CLASS);
+        const headEl = panel.querySelector("." + PANEL_HEADER_CLASS);
+        ghost.textContent = ((titleEl == null ? void 0 : titleEl.textContent) || (headEl == null ? void 0 : headEl.textContent) || "Panel").trim().slice(0, 28) || "Panel";
+        document.body.appendChild(ghost);
+        panel.classList.add(DRAGGING_CLASS);
+        placeholder = document.createElement("div");
+        placeholder.className = PLACEHOLDER_CLASS;
+        permittedPositions((_b = entryForEl(panel)) == null ? void 0 : _b.allowed).forEach((pos) => {
+          const d = docks.get(pos) || ensureDock(pos, {});
+          d.el.classList.add(DOCK_DRAG_CLASS);
+          if (d.collapsed) d.el.removeAttribute("data-collapsed");
+        });
+      };
+      const onMove = (ev) => {
+        if (!started) {
+          if (Math.abs(ev.clientX - startX) < 4 && Math.abs(ev.clientY - startY) < 4) return;
+          begin();
+        }
+        moveGhost(ev);
+        target = resolveDropTarget(ev.clientX, ev.clientY, panel);
+        reflowDragPreview(placeholder, panel, target);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        document.documentElement.classList.remove(DRAG_ACTIVE_CLASS);
+        if (!started) return;
+        if (ghost == null ? void 0 : ghost.parentElement) ghost.remove();
+        if (placeholder == null ? void 0 : placeholder.parentElement) placeholder.remove();
+        docks.forEach((d) => {
+          d.el.style.display = "";
+          d.el.classList.remove(DOCK_DRAG_CLASS);
+          if (d.collapsed) d.el.setAttribute("data-collapsed", "true");
+        });
+        panel.classList.remove(DRAGGING_CLASS);
+        const dropDock = docks.get(target.position);
+        if (dropDock == null ? void 0 : dropDock.collapsed) setDockCollapsed(dropDock, false);
+        movePanelTo(panel, target.position, target.index);
+        ALL_POSITIONS.forEach((pos) => cleanupDock(pos));
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
     }
     function createBar(state) {
       const DRAG_THRESHOLD = 3;
