@@ -1,4 +1,4 @@
-/* brx-common-panels v0.34.0 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
+/* brx-common-panels v0.34.1 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
 "use strict";
 (() => {
   var __defProp = Object.defineProperty;
@@ -23,7 +23,7 @@
   (function bootstrap() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     if (window.BRX_Common && window.BRX_Common.panels) return;
-    const VERSION = true ? "0.34.0" : "0.0.0-dev";
+    const VERSION = true ? "0.34.1" : "0.0.0-dev";
     const PREVIEW_ID = "bricks-preview";
     const WRAPPER_ID = "bricks-builder-iframe-wrapper";
     const HOST_CLASS = "brx-common-host";
@@ -833,7 +833,7 @@
       const el = entry.el;
       el.style.flex = entry.selfCollapsed ? "0 0 " + PANEL_COLLAPSED_EXTENT + "px" : panelFlex(el, false);
     }
-    function setPanelCollapsed(idOrEl, collapsed, cascaded) {
+    function setPanelCollapsed(idOrEl, collapsed, cascaded, standIn) {
       const id = typeof idOrEl === "string" ? idOrEl : idOrEl.dataset.brxId;
       const entry = id ? registry.get(id) : void 0;
       if (!entry || !id) return;
@@ -850,7 +850,8 @@
       entry.selfCollapsed = !!collapsed;
       entry.el.classList.toggle(PANEL_SELF_COLLAPSED_CLASS, !!collapsed);
       syncPanelToggle(entry);
-      persistPanel(id, { selfCollapsed: !!collapsed });
+      entry.autoOpened = !!standIn && !collapsed;
+      if (!entry.autoOpened) persistPanel(id, { selfCollapsed: !!collapsed });
       applyPanelExtent(entry);
       if (!cascaded) {
         syncDockAutoCollapse(entry);
@@ -861,7 +862,7 @@
       if (!accordionMode) return;
       let changed = false;
       (position ? [position] : ALL_POSITIONS).forEach((pos) => {
-        var _a;
+        var _a, _b;
         const dock = docks.get(pos);
         if (!dock) return;
         const panels = orderedVisiblePanels(dock);
@@ -870,17 +871,21 @@
           const id = p.dataset.brxId;
           return id ? registry.get(id) : void 0;
         };
-        const keep = (_a = panels.find((p) => {
+        const isOpen = (p) => {
           const e = entryOf(p);
           return !!e && !e.selfCollapsed;
-        })) != null ? _a : panels[0];
+        };
+        const keep = (_b = (_a = panels.find((p) => {
+          var _a2;
+          return isOpen(p) && !((_a2 = entryOf(p)) == null ? void 0 : _a2.autoOpened);
+        })) != null ? _a : panels.find(isOpen)) != null ? _b : panels[0];
         panels.forEach((p) => {
           const id = p.dataset.brxId;
           const entry = id ? registry.get(id) : void 0;
           if (!id || !entry) return;
           const wantCollapsed = p !== keep;
           if (!!entry.selfCollapsed === wantCollapsed) return;
-          setPanelCollapsed(id, wantCollapsed, true);
+          setPanelCollapsed(id, wantCollapsed, true, !wantCollapsed);
           changed = true;
         });
         const keepEntry = entryOf(keep);

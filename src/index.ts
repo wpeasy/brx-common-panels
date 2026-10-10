@@ -454,6 +454,10 @@ declare global {
         // along the axis its dock lays panels out on — width in a top/bottom
         // row, height in a side dock's column — leaving only its header.
         selfCollapsed?: boolean;
+        // Runtime-only. Set when accordion's "never a dock of closed strips"
+        // fallback opened this panel as a STAND-IN, not because anyone chose
+        // it. Never persisted — see enforceAccordion for why that matters.
+        autoOpened?: boolean;
         // The panel's own expand/collapse button, kept so its arrow can be
         // re-pointed when the panel is dragged to a dock on a different axis.
         toggleEl?: HTMLElement;
@@ -1482,11 +1486,15 @@ declare global {
      *   BOTH the accordion branch (so a cascade cannot start its own) and the
      *   per-sibling `emitChange()` — the expanding panel emits once at the end,
      *   covering the whole group rather than firing N times for one gesture.
+     * @param standIn Internal. Set ONLY by enforceAccordion's fallback when it
+     *   opens a panel nobody chose. The state applies on screen but is not
+     *   persisted, and the entry is flagged `autoOpened`.
      */
     function setPanelCollapsed(
         idOrEl: string | HTMLElement,
         collapsed: boolean,
         cascaded?: boolean,
+        standIn?: boolean,
     ): void {
         const id = typeof idOrEl === 'string' ? idOrEl : idOrEl.dataset.brxId;
         const entry = id ? registry.get(id) : undefined;
@@ -1525,7 +1533,10 @@ declare global {
         entry.selfCollapsed = !!collapsed;
         entry.el.classList.toggle(PANEL_SELF_COLLAPSED_CLASS, !!collapsed);
         syncPanelToggle(entry);
-        persistPanel(id, { selfCollapsed: !!collapsed });
+        // A stand-in open stays off disk: its persisted state is still the
+        // collapse the user chose. Any other change is a real state again.
+        entry.autoOpened = !!standIn && !collapsed;
+        if (!entry.autoOpened) persistPanel(id, { selfCollapsed: !!collapsed });
 
         applyPanelExtent(entry);
         if (!cascaded) {
@@ -1552,9 +1563,10 @@ declare global {
      *
      * WHICH PANEL STAYS OPEN: the first one that is ALREADY expanded, falling
      * back to the first panel. Preferring an open panel means an arriving
-     * panel does not steal focus from whatever the user was reading, and the
-     * choice survives a reload, since the persisted expanded panel is the one
-     * kept.
+     * panel does not steal focus from whatever the user was reading. A panel
+     * opened by that fallback is a stand-in: it is not persisted, and a
+     * chosen open panel arriving later wins over it, which is what lets the
+     * choice survive a reload while panels register one at a time.
      *
      * Cascaded calls throughout, so one gesture emits one change rather than
      * N — and `syncDockAutoCollapse` runs once per dock afterwards.
@@ -1590,10 +1602,24 @@ declare global {
                 return id ? registry.get(id) : undefined;
             };
 
-            const keep = panels.find((p) => {
+            /*
+             * A STAND-IN NEVER BEATS A CHOICE. Panels register one at a time,
+             * so on reload this runs once per arrival against a partial dock.
+             * If the first arrival was persisted collapsed, it is alone and
+             * gets opened as the fallback. Previously that open was persisted,
+             * and the panel the user actually left open, arriving later, then
+             * lost to it on dock order. Each reload repeated it, so a layout
+             * like "Notes collapsed, CSS open" could never survive a reload.
+             * Now the fallback open is runtime-only (`autoOpened`, not
+             * persisted), and an expanded panel that was CHOSEN outranks it.
+             */
+            const isOpen = (p: HTMLElement): boolean => {
                 const e = entryOf(p);
                 return !!e && !e.selfCollapsed;
-            }) ?? panels[0];
+            };
+            const keep = panels.find((p) => isOpen(p) && !entryOf(p)?.autoOpened)
+                ?? panels.find(isOpen)
+                ?? panels[0];
 
             panels.forEach((p) => {
                 const id = p.dataset.brxId;
@@ -1601,7 +1627,9 @@ declare global {
                 if (!id || !entry) return;
                 const wantCollapsed = p !== keep;
                 if (!!entry.selfCollapsed === wantCollapsed) return;
-                setPanelCollapsed(id, wantCollapsed, true);
+                // Opening here is only ever the fallback (an open panel is
+                // kept as it is), so an open from this loop is a stand-in.
+                setPanelCollapsed(id, wantCollapsed, true, !wantCollapsed);
                 changed = true;
             });
 

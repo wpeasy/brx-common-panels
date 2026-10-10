@@ -4,6 +4,12 @@ All notable changes to `brx-common-panels` (the shared, collision-free dock mana
 
 This package lives in-tree at `packages/brx-common-panels/` inside the `ab-bricks-productivity` plugin repo, which is its source of truth. It's automatically mirrored to its own public repo, [wpeasy/brx-common-panels](https://github.com/wpeasy/brx-common-panels), by a GitHub Action on every push to `main` that touches this folder — the mirror publishes whatever is committed here under the version tag in `package.json`, so **every entry below corresponds to a real published tag** on the standalone repo.
 
+## 0.34.1 - 2026-10-07
+
+### Fixed
+
+- **With accordion mode on, the open panel in a dock did not survive a reload.** Panels register one at a time, and the accordion invariant runs after each one. A first arrival that was persisted collapsed sat alone in its dock, so the "never a dock of closed strips" fallback opened it and persisted that. The panel the user had actually left open then arrived and lost to it on dock order, and was persisted collapsed. Each reload repeated it. The fallback's open is now a runtime-only stand-in: it is not persisted, and an open panel that was chosen outranks it. The invariant itself is unchanged; a dock whose panels are all collapsed still shows its first one.
+
 ## 0.34.0 - 2026-09-12
 
 ### Fixed
