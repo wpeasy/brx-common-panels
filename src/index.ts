@@ -201,6 +201,33 @@ export const BRX_COMMON_READY_EVENT = 'brx-common:ready';
 /** A callback queued on `window.BRX_Common.onReady`; invoked with the live registry. */
 export type BrxReadyCallback = (panels: BrxCommonPanels) => void;
 
+/** Which side of the handle the tooltip opens on. */
+export type BrxTipSide = 'top' | 'bottom' | 'left' | 'right';
+
+/** Text the dock handles show in their tooltips. Override with `panels.setLabels()` to translate. */
+export interface BrxCommonLabels {
+    /** A resizable dock bar: drag resizes, a click collapses. */
+    dragResizeClickCollapse: string;
+    /** A bar that cannot be resized (locked): a click collapses. */
+    clickCollapse: string;
+    /** A collapsed dock's bar: a click expands. */
+    clickExpand: string;
+    /** The divider between two panels in a dock. */
+    dragResizePanels: string;
+}
+
+/**
+ * A tooltip that lives in `document.body` and is positioned from the target's rectangle, so no ancestor's `overflow:hidden`
+ * or stacking context can clip or hide it (the builder preview clips its children and paints the canvas over a dock).
+ */
+export interface BrxCommonTooltip {
+    /**
+     * Show `text` beside `el` on hover. `side` is where the tooltip opens (toward the content, away from the screen edge). It
+     * follows the pointer along the handle and hides on press (while dragging). Returns a function that detaches it.
+     */
+    attach(el: HTMLElement, text: string | (() => string), side: BrxTipSide | (() => BrxTipSide)): () => void;
+}
+
 export interface BrxCommonPanels {
     register(el: HTMLElement, opts?: RegisterOptions): PanelHandle | null;
     /**
@@ -236,6 +263,8 @@ export interface BrxCommonPanels {
      * Defaults to all four enabled.
      */
     setEnabledPositions(positions: DockPosition[]): void;
+    /** Override the handle tooltip text (for translation). Only the keys you pass change. */
+    setLabels(labels: Partial<BrxCommonLabels>): void;
     /** Re-assert the layout stylesheet (rarely needed — flex handles reflow). */
     recalc(): void;
     list(): PanelInfo[];
@@ -255,6 +284,8 @@ declare global {
             panels?: BrxCommonPanels;
             /** Load-order-safe ready queue — `push(cb)` before or after install. */
             onReady?: BrxReadyCallback[] | { push(cb: BrxReadyCallback): void };
+            /** Body-ported tooltip for resize handles (v0.35.0+): never clipped by an ancestor. */
+            tooltip?: BrxCommonTooltip;
         } & Record<string, unknown>;
     }
 }
@@ -701,16 +732,21 @@ declare global {
             // the handle goes rather than sitting there inert. See
             // syncDividerAffordance().
             '.' + DIVIDER_CLASS + '[data-brx-fixed="true"]{display:none;}',
-            '.' + DIVIDER_CLASS + ':hover{background:var(--builder-color-accent,#3b82f6);}',
+            // The hover colour of a panel handle is its OWN variable, so a host can keep it apart from the colour of the viewport handle
+            // (both used the builder accent and read as the same control).
+            '.' + DIVIDER_CLASS + ':hover{background:var(--brx-common-handle-hover,var(--builder-color-accent,#3b82f6));}',
             // Chrome bar on the iframe-facing edge: the WHOLE bar toggles collapse
             // (click) and resizes (drag); a centered light chevron indicates state.
             '.' + BAR_CLASS + '{flex:0 0 auto;display:flex;align-items:center;justify-content:center;height:10px;background:#3b3b3b;cursor:ns-resize;touch-action:none;user-select:none;transition:background .1s ease;}',
             // Locked: the bar still toggles the dock, but advertises no resize.
             '.' + BAR_CLASS + '[data-brx-fixed="true"]{cursor:pointer;}',
-            '.' + BAR_CLASS + ':hover{background:var(--builder-color-accent,#3b82f6);}',
+            '.' + BAR_CLASS + ':hover{background:var(--brx-common-handle-hover,var(--builder-color-accent,#3b82f6));}',
             '.' + DOCK_CLASS + '[data-collapsed="true"]>.' + BAR_CLASS + '{cursor:pointer;}',
             '.' + CHEVRON_CLASS + '{pointer-events:none;color:#cfcfcf;font:600 8px/1 system-ui,sans-serif;opacity:.85;}',
-            '.' + BAR_CLASS + ':hover .' + CHEVRON_CLASS + '{opacity:1;}',
+            '.' + BAR_CLASS + ':hover .' + CHEVRON_CLASS + '{opacity:1;color:var(--brx-common-handle-hover-text,#cfcfcf);}',
+            // Handle tooltip: in <body>, above Bricks' own toolbar (10004) and every dock.
+            '.brx-common-tip{position:fixed;left:0;top:0;z-index:10006;pointer-events:none;padding:4px 8px;border-radius:4px;font:500 12px/1.3 system-ui,sans-serif;white-space:nowrap;background:var(--brx-common-tip-bg,#14171a);color:var(--brx-common-tip-fg,#f1f3f5);box-shadow:0 2px 8px rgba(0,0,0,.35);opacity:0;transition:opacity .12s ease;}',
+            '.brx-common-tip[data-show="true"]{opacity:1;}',
             // ── Panel template (create()) — consistent header+body, Bricks builder colours, tight padding ──
             '.' + PANEL_CLASS + '{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--builder-bg,#1e1e1e);color:var(--builder-color,#e0e0e0);font-family:inherit;font-size:12px;box-sizing:border-box;}',
             '.' + PANEL_CLASS + ' *{box-sizing:border-box;}',
@@ -1029,6 +1065,92 @@ declare global {
         return collapsed ? '▸' : '◂';
     }
 
+
+    // ── Handle labels + body-ported tooltip ─────────────────────────────────
+    const labels: BrxCommonLabels = {
+        dragResizeClickCollapse: 'Drag to resize, click to collapse',
+        clickCollapse: 'Click to collapse',
+        clickExpand: 'Click to expand',
+        dragResizePanels: 'Drag to resize panels',
+    };
+    function setLabels(next: Partial<BrxCommonLabels>): void {
+        (Object.keys(next) as Array<keyof BrxCommonLabels>).forEach((k) => {
+            const v = next[k];
+            if (typeof v === 'string' && v !== '') labels[k] = v;
+        });
+    }
+
+    /** The side a dock's own handles open their tooltip on: toward the content, never toward the screen edge. */
+    function tipSideFor(position: DockPosition): BrxTipSide {
+        return position === 'left' ? 'right' : position === 'right' ? 'left' : position === 'top' ? 'bottom' : 'top';
+    }
+
+    let tipEl: HTMLElement | null = null;
+    function tipNode(): HTMLElement {
+        if (tipEl && tipEl.isConnected) return tipEl;
+        const t = document.createElement('div');
+        t.className = 'brx-common-tip';
+        t.setAttribute('role', 'tooltip');
+        document.body.appendChild(t);
+        tipEl = t;
+        return t;
+    }
+
+    function attachTip(el: HTMLElement, text: string | (() => string), side: BrxTipSide | (() => BrxTipSide)): () => void {
+        const GAP = 8;
+        const EDGE = 6;
+        const sideOf = (): BrxTipSide => (typeof side === 'function' ? side() : side);
+        const textOf = (): string => (typeof text === 'function' ? text() : text);
+        let shown = false;
+        const place = (e: PointerEvent | null): void => {
+            const t = tipNode();
+            const s = sideOf();
+            const r = el.getBoundingClientRect();
+            const tw = t.offsetWidth;
+            const th = t.offsetHeight;
+            const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+            let x: number;
+            let y: number;
+            if (s === 'left' || s === 'right') {
+                // A beside-the-handle tooltip follows the pointer along the handle (a handle can be hundreds of px tall).
+                const py = e ? e.clientY : r.top + r.height / 2;
+                y = clamp(py - th / 2, EDGE, window.innerHeight - th - EDGE);
+                x = s === 'right' ? r.right + GAP : r.left - GAP - tw;
+            } else {
+                const px = e ? e.clientX : r.left + r.width / 2;
+                x = clamp(px - tw / 2, EDGE, window.innerWidth - tw - EDGE);
+                y = s === 'bottom' ? r.bottom + GAP : r.top - GAP - th;
+            }
+            t.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)';
+        };
+        const onEnter = (e: PointerEvent): void => {
+            if (e.pointerType === 'touch') return;
+            const label = textOf();
+            if (!label || !el.isConnected) return;
+            const t = tipNode();
+            t.textContent = label;
+            shown = true;
+            place(e);
+            t.setAttribute('data-show', 'true');
+        };
+        const onMove = (e: PointerEvent): void => { if (shown) place(e); };
+        const hide = (): void => {
+            shown = false;
+            if (tipEl) tipEl.removeAttribute('data-show');
+        };
+        el.addEventListener('pointerenter', onEnter);
+        el.addEventListener('pointermove', onMove);
+        el.addEventListener('pointerleave', hide);
+        el.addEventListener('pointerdown', hide); // a press is a drag or a click: the tooltip has done its job
+        return (): void => {
+            hide();
+            el.removeEventListener('pointerenter', onEnter);
+            el.removeEventListener('pointermove', onMove);
+            el.removeEventListener('pointerleave', hide);
+            el.removeEventListener('pointerdown', hide);
+        };
+    }
+
     /**
      * Does this page style `[data-balloon]`, i.e. will the tooltip actually
      * render?
@@ -1141,7 +1263,7 @@ declare global {
                 if (slot.hasAttribute('data-brx-panel')) {
                     slot.style.flex = panelFlex(slot, equal);
                 }
-                if (i > 0) dock.rowsEl.appendChild(createDivider(true));
+                if (i > 0) dock.rowsEl.appendChild(createDivider(true, dock.position));
                 dock.rowsEl.appendChild(slot);
             });
             hidden.forEach((p) => dock.rowsEl.appendChild(p));
@@ -1159,7 +1281,7 @@ declare global {
                 rowEl.appendChild(slot);
             });
             for (let j = 0; j < group.length - 1; j++) {
-                rowEl.insertBefore(createDivider(), group[j + 1]);
+                rowEl.insertBefore(createDivider(false, dock.position), group[j + 1]);
             }
             dock.rowsEl.appendChild(rowEl);
         }
@@ -1173,9 +1295,10 @@ declare global {
 
     /** A draggable divider that resizes the two panels it sits between. `vertical`
      *  (side docks) resizes their HEIGHTS via clientY; otherwise widths via clientX. */
-    function createDivider(vertical = false): HTMLElement {
+    function createDivider(vertical = false, position: DockPosition = 'bottom'): HTMLElement {
         const divider = document.createElement('div');
         divider.className = DIVIDER_CLASS + (vertical ? ' ' + DIVIDER_CLASS + '--h' : '');
+        attachTip(divider, () => labels.dragResizePanels, tipSideFor(position));
         const MIN = vertical ? PANEL_MIN_HEIGHT : PANEL_MIN_WIDTH;
         const sizeOf = (el: HTMLElement): number => (vertical ? el.offsetHeight : el.offsetWidth);
         const coordOf = (e: PointerEvent): number => (vertical ? e.clientY : e.clientX);
@@ -1882,6 +2005,8 @@ declare global {
         bar.setAttribute('role', 'button');
         bar.setAttribute('tabindex', '0');
         bar.setAttribute('aria-label', 'Collapse / expand panel (drag to resize)');
+        // What the bar does depends on its state: collapsed, a click expands; locked, it only toggles; otherwise drag + click.
+        attachTip(bar, () => (state.collapsed ? labels.clickExpand : state.resizeLocked ? labels.clickCollapse : labels.dragResizeClickCollapse), tipSideFor(state.position));
 
         const chevron = document.createElement('span');
         chevron.className = CHEVRON_CLASS;
@@ -2540,9 +2665,10 @@ declare global {
         emitChange();
     }
 
-    const api: BrxCommonPanels = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setAccordionMode, isAccordionMode, setDockAutoCollapse, isDockAutoCollapse, setEnabledPositions, recalc, list, on, version: VERSION };
+    const api: BrxCommonPanels = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setAccordionMode, isAccordionMode, setDockAutoCollapse, isDockAutoCollapse, setEnabledPositions, recalc, list, on, version: VERSION , setLabels};
     window.BRX_Common = window.BRX_Common || {};
     window.BRX_Common.panels = api;
+    window.BRX_Common.tooltip = { attach: attachTip };
 
     // ── Readiness (load-order-safe AND wrapper-safe) ─────────────────────────
     // "Ready" means the preview wrapper exists, so a consumer's create()/register()

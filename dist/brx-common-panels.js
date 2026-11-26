@@ -1,4 +1,4 @@
-/* brx-common-panels v0.34.1 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
+/* brx-common-panels v0.35.0 — https://github.com/wpeasy/brx-common-panels (GPL-2.0-or-later) */
 "use strict";
 (() => {
   var __defProp = Object.defineProperty;
@@ -23,7 +23,7 @@
   (function bootstrap() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     if (window.BRX_Common && window.BRX_Common.panels) return;
-    const VERSION = true ? "0.34.1" : "0.0.0-dev";
+    const VERSION = true ? "0.35.0" : "0.0.0-dev";
     const PREVIEW_ID = "bricks-preview";
     const WRAPPER_ID = "bricks-builder-iframe-wrapper";
     const HOST_CLASS = "brx-common-host";
@@ -277,16 +277,21 @@
         // the handle goes rather than sitting there inert. See
         // syncDividerAffordance().
         "." + DIVIDER_CLASS + '[data-brx-fixed="true"]{display:none;}',
-        "." + DIVIDER_CLASS + ":hover{background:var(--builder-color-accent,#3b82f6);}",
+        // The hover colour of a panel handle is its OWN variable, so a host can keep it apart from the colour of the viewport handle
+        // (both used the builder accent and read as the same control).
+        "." + DIVIDER_CLASS + ":hover{background:var(--brx-common-handle-hover,var(--builder-color-accent,#3b82f6));}",
         // Chrome bar on the iframe-facing edge: the WHOLE bar toggles collapse
         // (click) and resizes (drag); a centered light chevron indicates state.
         "." + BAR_CLASS + "{flex:0 0 auto;display:flex;align-items:center;justify-content:center;height:10px;background:#3b3b3b;cursor:ns-resize;touch-action:none;user-select:none;transition:background .1s ease;}",
         // Locked: the bar still toggles the dock, but advertises no resize.
         "." + BAR_CLASS + '[data-brx-fixed="true"]{cursor:pointer;}',
-        "." + BAR_CLASS + ":hover{background:var(--builder-color-accent,#3b82f6);}",
+        "." + BAR_CLASS + ":hover{background:var(--brx-common-handle-hover,var(--builder-color-accent,#3b82f6));}",
         "." + DOCK_CLASS + '[data-collapsed="true"]>.' + BAR_CLASS + "{cursor:pointer;}",
         "." + CHEVRON_CLASS + "{pointer-events:none;color:#cfcfcf;font:600 8px/1 system-ui,sans-serif;opacity:.85;}",
-        "." + BAR_CLASS + ":hover ." + CHEVRON_CLASS + "{opacity:1;}",
+        "." + BAR_CLASS + ":hover ." + CHEVRON_CLASS + "{opacity:1;color:var(--brx-common-handle-hover-text,#cfcfcf);}",
+        // Handle tooltip: in <body>, above Bricks' own toolbar (10004) and every dock.
+        ".brx-common-tip{position:fixed;left:0;top:0;z-index:10006;pointer-events:none;padding:4px 8px;border-radius:4px;font:500 12px/1.3 system-ui,sans-serif;white-space:nowrap;background:var(--brx-common-tip-bg,#14171a);color:var(--brx-common-tip-fg,#f1f3f5);box-shadow:0 2px 8px rgba(0,0,0,.35);opacity:0;transition:opacity .12s ease;}",
+        '.brx-common-tip[data-show="true"]{opacity:1;}',
         // ── Panel template (create()) — consistent header+body, Bricks builder colours, tight padding ──
         "." + PANEL_CLASS + "{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--builder-bg,#1e1e1e);color:var(--builder-color,#e0e0e0);font-family:inherit;font-size:12px;box-sizing:border-box;}",
         "." + PANEL_CLASS + " *{box-sizing:border-box;}",
@@ -528,6 +533,86 @@
       if (SIDE(position)) return collapsed ? "\u25BE" : "\u25B4";
       return collapsed ? "\u25B8" : "\u25C2";
     }
+    const labels = {
+      dragResizeClickCollapse: "Drag to resize, click to collapse",
+      clickCollapse: "Click to collapse",
+      clickExpand: "Click to expand",
+      dragResizePanels: "Drag to resize panels"
+    };
+    function setLabels(next) {
+      Object.keys(next).forEach((k) => {
+        const v = next[k];
+        if (typeof v === "string" && v !== "") labels[k] = v;
+      });
+    }
+    function tipSideFor(position) {
+      return position === "left" ? "right" : position === "right" ? "left" : position === "top" ? "bottom" : "top";
+    }
+    let tipEl = null;
+    function tipNode() {
+      if (tipEl && tipEl.isConnected) return tipEl;
+      const t = document.createElement("div");
+      t.className = "brx-common-tip";
+      t.setAttribute("role", "tooltip");
+      document.body.appendChild(t);
+      tipEl = t;
+      return t;
+    }
+    function attachTip(el, text, side) {
+      const GAP = 8;
+      const EDGE = 6;
+      const sideOf = () => typeof side === "function" ? side() : side;
+      const textOf = () => typeof text === "function" ? text() : text;
+      let shown = false;
+      const place = (e) => {
+        const t = tipNode();
+        const s = sideOf();
+        const r = el.getBoundingClientRect();
+        const tw = t.offsetWidth;
+        const th = t.offsetHeight;
+        const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+        let x;
+        let y;
+        if (s === "left" || s === "right") {
+          const py = e ? e.clientY : r.top + r.height / 2;
+          y = clamp(py - th / 2, EDGE, window.innerHeight - th - EDGE);
+          x = s === "right" ? r.right + GAP : r.left - GAP - tw;
+        } else {
+          const px = e ? e.clientX : r.left + r.width / 2;
+          x = clamp(px - tw / 2, EDGE, window.innerWidth - tw - EDGE);
+          y = s === "bottom" ? r.bottom + GAP : r.top - GAP - th;
+        }
+        t.style.transform = "translate(" + Math.round(x) + "px," + Math.round(y) + "px)";
+      };
+      const onEnter = (e) => {
+        if (e.pointerType === "touch") return;
+        const label = textOf();
+        if (!label || !el.isConnected) return;
+        const t = tipNode();
+        t.textContent = label;
+        shown = true;
+        place(e);
+        t.setAttribute("data-show", "true");
+      };
+      const onMove = (e) => {
+        if (shown) place(e);
+      };
+      const hide = () => {
+        shown = false;
+        if (tipEl) tipEl.removeAttribute("data-show");
+      };
+      el.addEventListener("pointerenter", onEnter);
+      el.addEventListener("pointermove", onMove);
+      el.addEventListener("pointerleave", hide);
+      el.addEventListener("pointerdown", hide);
+      return () => {
+        hide();
+        el.removeEventListener("pointerenter", onEnter);
+        el.removeEventListener("pointermove", onMove);
+        el.removeEventListener("pointerleave", hide);
+        el.removeEventListener("pointerdown", hide);
+      };
+    }
     let balloonStyled = null;
     function hasBalloonStyles() {
       if (balloonStyled !== null) return balloonStyled;
@@ -588,7 +673,7 @@
           if (slot.hasAttribute("data-brx-panel")) {
             slot.style.flex = panelFlex(slot, equal);
           }
-          if (i > 0) dock.rowsEl.appendChild(createDivider(true));
+          if (i > 0) dock.rowsEl.appendChild(createDivider(true, dock.position));
           dock.rowsEl.appendChild(slot);
         });
         hidden.forEach((p) => dock.rowsEl.appendChild(p));
@@ -606,7 +691,7 @@
           rowEl.appendChild(slot);
         });
         for (let j = 0; j < group.length - 1; j++) {
-          rowEl.insertBefore(createDivider(), group[j + 1]);
+          rowEl.insertBefore(createDivider(false, dock.position), group[j + 1]);
         }
         dock.rowsEl.appendChild(rowEl);
       }
@@ -615,9 +700,10 @@
     function repackRows(dock) {
       layoutDockSlots(dock, orderedVisiblePanels(dock));
     }
-    function createDivider(vertical = false) {
+    function createDivider(vertical = false, position = "bottom") {
       const divider = document.createElement("div");
       divider.className = DIVIDER_CLASS + (vertical ? " " + DIVIDER_CLASS + "--h" : "");
+      attachTip(divider, () => labels.dragResizePanels, tipSideFor(position));
       const MIN = vertical ? PANEL_MIN_HEIGHT : PANEL_MIN_WIDTH;
       const sizeOf = (el) => vertical ? el.offsetHeight : el.offsetWidth;
       const coordOf = (e) => vertical ? e.clientY : e.clientX;
@@ -1032,6 +1118,7 @@
       bar.setAttribute("role", "button");
       bar.setAttribute("tabindex", "0");
       bar.setAttribute("aria-label", "Collapse / expand panel (drag to resize)");
+      attachTip(bar, () => state.collapsed ? labels.clickExpand : state.resizeLocked ? labels.clickCollapse : labels.dragResizeClickCollapse, tipSideFor(state.position));
       const chevron = document.createElement("span");
       chevron.className = CHEVRON_CLASS;
       bar.appendChild(chevron);
@@ -1517,9 +1604,10 @@
       });
       emitChange();
     }
-    const api = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setAccordionMode, isAccordionMode, setDockAutoCollapse, isDockAutoCollapse, setEnabledPositions, recalc, list, on, version: VERSION };
+    const api = { register, create, unregister, setHidden, isHidden, setPanelCollapsed, isPanelCollapsed, setAccordionMode, isAccordionMode, setDockAutoCollapse, isDockAutoCollapse, setEnabledPositions, recalc, list, on, version: VERSION, setLabels };
     window.BRX_Common = window.BRX_Common || {};
     window.BRX_Common.panels = api;
+    window.BRX_Common.tooltip = { attach: attachTip };
     const runReady = (cb) => {
       try {
         cb(api);

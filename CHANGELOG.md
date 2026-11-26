@@ -27,6 +27,14 @@ This package lives in-tree at `packages/brx-common-panels/` inside the `ab-brick
 - **`window.BRX_COMMON_PANELS_SCOPE`** — hosts can supply a stable per-install string (most already have a server-computed site identifier) and the registry will scope its layout key to that instead of guessing from the URL. The location heuristic remains as the fallback for hosts that set nothing, so existing embeds are unaffected.
 - When a host adopts the scope, a layout saved under the old location-derived key for the CURRENT page is adopted once, so upgrading does not reset the user's docks to defaults.
 
+## [0.35.0] - 2026-11-27
+
+### Added
+- **Handle tooltips.** Dock bars and the dividers between panels now say what they do on hover ("Drag to resize, click to collapse", "Click to collapse" when locked, "Click to expand" when collapsed, "Drag to resize panels"). The tooltip opens toward the content, never toward the screen edge: a left dock's bar opens it to the right, a right dock's to the left, a bottom dock's above, a top dock's below. It follows the pointer along the handle and hides on press.
+- **`window.BRX_Common.tooltip.attach(el, text, side)`**: the tooltip is a single element in `document.body`, positioned from the target's rectangle at z-index 10006, so no ancestor's `overflow:hidden` or stacking context can clip or hide it (the builder preview clips its children and paints the canvas over a dock). Hosts use it for their own handles.
+- **`panels.setLabels(partial)`** overrides the handle tooltip text, for translation.
+- **`--brx-common-handle-hover`** (and `--brx-common-handle-hover-text` for the chevron) set the hover colour of dock bars and dividers, so a host can keep it apart from other drag handles; both fall back to the builder accent as before. `--brx-common-tip-bg` / `--brx-common-tip-fg` colour the tooltip.
+
 ## [Unreleased]
 
 ---
